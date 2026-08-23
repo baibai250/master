@@ -72,16 +72,7 @@ namespace master.Services
                 if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder))
                     continue;
 
-                System.IO.SearchOption option = includeSubfolders ? System.IO.SearchOption.AllDirectories : System.IO.SearchOption.TopDirectoryOnly;
-                IEnumerable<string> files;
-                try
-                {
-                    files = Directory.EnumerateFiles(folder, "*", option);
-                }
-                catch (Exception)
-                {
-                    continue; // 无权限等，跳过该文件夹
-                }
+                IEnumerable<string> files = EnumerateFilesTolerant(folder, includeSubfolders);
 
                 foreach (string file in files)
                 {
@@ -101,6 +92,42 @@ namespace master.Services
                 .ThenBy(t => t.Info.FullPath, StringComparer.OrdinalIgnoreCase)
                 .Select(t => t.Info)
                 .ToList();
+        }
+
+        /// <summary>
+        /// 递归枚举文件。遇到无权限等无法访问的子目录（如 E:System Volume Information）时跳过该目录继续扫描，
+        /// 避免 Directory.EnumerateFiles(AllDirectories) 的惰性枚举在迭代时抛出 UnauthorizedAccessException 导致合并崩溃。
+        /// 使用非惰性的 GetFiles/GetDirectories，以便在 try/catch 内单独保护每个目录的访问。
+        /// </summary>
+        private static IEnumerable<string> EnumerateFilesTolerant(string root, bool includeSubfolders)
+        {
+            var stack = new Stack<string>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                string dir = stack.Pop();
+
+                string[] files;
+                string[] subdirs;
+                try
+                {
+                    files = Directory.GetFiles(dir);
+                    subdirs = includeSubfolders ? Directory.GetDirectories(dir) : Array.Empty<string>();
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    continue;
+                }
+                catch (IOException)
+                {
+                    continue;
+                }
+
+                for (int i = 0; i < files.Length; i++)
+                    yield return files[i];
+                for (int i = 0; i < subdirs.Length; i++)
+                    stack.Push(subdirs[i]);
+            }
         }
 
         // ---------- 合并 ----------
@@ -561,7 +588,93 @@ namespace master.Services
             return map;
         }
 
-        // ---------- 导出（表头加粗 / 冻结首行 / 按内容列宽 / 表格可筛选排序） ----------
+        /// <summary>
+        /// 按行序（测点/位置序号）对齐各文件的对比视图：适合同一组测点、按同一套顺序采集的多份文件
+        /// （各文件的时间戳/数值都不同，但逐行对应同一个测点位置）。
+        /// 输出为「测点序号」+ 每个所选列 × 每个文件并排；第 i 行 = 各文件各自的第 i 行，
+        /// 某文件行数不足时对应格留空。这样 6 份 1000 行的扫描可完整逐行并排对比。
+        /// </summary>
+        public static DataTable? BuildCompareByRowOrder(DataTable source, IReadOnlyList<string> columns, out string? error)
+        {
+            error = null;
+            if (source == null || columns == null || columns.Count == 0)
+            {
+                error = "请至少选择一个要对比的列。";
+                return null;
+            }
+            foreach (string k in columns)
+            {
+                if (!source.Columns.Contains(k))
+                {
+                    error = $"找不到列 {k}。";
+                    return null;
+                }
+            }
+
+            if (!source.Columns.Contains("来源文件") && !source.Columns.Contains("来源文件夹"))
+            {
+                error = "缺少来源列，无法按文件对比。";
+                return null;
+            }
+            string groupCol = source.Columns.Contains("来源文件") ? "来源文件" : "来源文件夹";
+
+            // 按来源文件分组（保持出现顺序）
+            var groupNames = new List<string>();
+            var groupRows = new Dictionary<string, List<DataRow>>(StringComparer.Ordinal);
+            foreach (DataRow r in source.Rows)
+            {
+                string gk = (r[groupCol] as string) ?? "";
+                if (string.IsNullOrWhiteSpace(gk))
+                    gk = "(无来源)";
+                if (!groupRows.TryGetValue(gk, out var list))
+                {
+                    list = new List<DataRow>();
+                    groupRows[gk] = list;
+                    groupNames.Add(gk);
+                }
+                list.Add(r);
+            }
+            if (groupNames.Count == 0)
+            {
+                error = "没有可对比的数据。";
+                return null;
+            }
+
+            // 输出：首列为「测点序号」，其后每个所选列 × 每个文件并排
+            var outTable = new DataTable();
+            outTable.Columns.Add("测点序号", typeof(int));
+            foreach (string k in columns)
+                foreach (string fn in groupNames)
+                    outTable.Columns.Add($"{k}[{fn}]", typeof(object));
+
+            int maxRows = 0;
+            foreach (var list in groupRows.Values)
+                maxRows = Math.Max(maxRows, list.Count);
+
+            // 第 i 行 = 各文件各自的第 i 行（行序即测点序号），文件行数不足留空
+            for (int i = 0; i < maxRows; i++)
+            {
+                DataRow outRow = outTable.NewRow();
+                outRow["测点序号"] = i + 1;
+                foreach (string fn in groupNames)
+                {
+                    var list = groupRows[fn];
+                    if (i >= list.Count)
+                        continue;
+                    foreach (string k in columns)
+                    {
+                        object val = list[i][k];
+                        if (!(val is DBNull))
+                            outRow[$"{k}[{fn}]"] = val;
+                    }
+                }
+                outTable.Rows.Add(outRow);
+            }
+
+            return outTable;
+        }
+
+                // ---------- 导出（表头加粗 / 冻结首行 / 按内容列宽 / 表格可筛选排序） ----------
 
         public static void WriteMergedExcel(DataTable table, string path)
         {

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Data;
 using System.IO;
 using System.Linq;
@@ -13,6 +15,14 @@ namespace master.ViewModels
     /// <summary>扫描结果列表中的一行。</summary>
     public sealed record ScannedFileItem(string Folder, string FileName, string Type, string FullPath);
 
+    /// <summary>对比视图的主键候选列（带勾选状态，可多选）。</summary>
+    public sealed partial class ColumnCheckItem : ObservableObject
+    {
+        public string Name { get; }
+        [ObservableProperty] private bool _isSelected;
+        public ColumnCheckItem(string name) => Name = name;
+    }
+
     public partial class MergeViewModel : ObservableObject
     {
         private readonly IDialogService _dialogs;
@@ -24,18 +34,20 @@ namespace master.ViewModels
         private bool _hasScanned;
         private bool _scanStale;
 
-        /// <summary>已删除行的暂存栈（含原行号与整行数据），用于撤销删除；超过上限丢弃最早记录，防止内存无限增长。</summary>
-        private readonly List<(int Index, object?[] Values)> _deletedRows = new();
-        private const int MaxDeletedRows = 500;
+        /// <summary>统一撤销栈：记录被删除的行或列，撤销时按“最近优先”恢复；超过上限丢弃最早记录。</summary>
+        private readonly List<UndoEntry> _undoStack = new();
+        private const int MaxUndo = 500;
         private bool _undoTruncated;
 
-        /// <summary>已删除列的暂存（含原列序、列名、类型与整列数据），用于撤销删列。</summary>
-        private readonly List<(int Index, string Name, Type Type, List<object?> Values)> _deletedColumns = new();
-        private const int MaxDeletedColumns = 50;
+        /// <summary>撤销条目：统一表示一次被删除的行或列。</summary>
+        private abstract record UndoEntry(int Index);
+        private sealed record UndoRow(int Index, object?[] Values) : UndoEntry(Index);
+        private sealed record UndoCol(int Index, string Name, Type Type, List<object?> Values) : UndoEntry(Index);
 
         public ObservableCollection<string> Folders { get; } = new();
         public ObservableCollection<ScannedFileItem> ScannedFiles { get; } = new();
         public ObservableCollection<string> Columns { get; } = new();
+        public ObservableCollection<ColumnCheckItem> CompareKeys { get; } = new();
 
         [ObservableProperty] private string? _selectedFolder;
         [ObservableProperty] private bool _includeSubfolders = true;
@@ -50,6 +62,8 @@ namespace master.ViewModels
         [ObservableProperty] private DataRowView? _selectedRow;
         [ObservableProperty] private ScannedFileItem? _selectedScannedFile;
         [ObservableProperty] private string? _selectedColumn;
+        [ObservableProperty] private bool _isCompareView;
+        [ObservableProperty] private DataTable? _displayTable;
 
         public MergeViewModel(IDialogService dialogs)
         {
@@ -59,10 +73,11 @@ namespace master.ViewModels
                 MarkScanStale();
                 RefreshCanExecute();
             };
+            CompareKeys.CollectionChanged += OnCompareKeysChanged;
         }
 
         private bool CanMerge() => !IsBusy && Folders.Count > 0 && (IncludeXlsx || IncludeXls || IncludeCsv);
-        private bool CanExport() => !IsBusy && _merged != null && _merged.Columns.Count > 0 && _merged.Rows.Count > 0;
+        private bool CanExport() => !IsBusy && DisplayTable != null && DisplayTable.Columns.Count > 0 && DisplayTable.Rows.Count > 0;
 
         // ---------- 文件夹管理 ----------
 
@@ -103,10 +118,11 @@ namespace master.ViewModels
             ScannedFiles.Clear();
             SelectedFolder = null;
             _merged = null;
-            _deletedRows.Clear();
+            _undoStack.Clear();
             _undoTruncated = false;
-            _deletedColumns.Clear();
             SelectedColumn = null;
+            DisplayTable = null;
+            IsCompareView = false;
             _scannedFiles = new List<MergeFileInfo>();
             _hasScanned = false;
             _scanStale = false;
@@ -175,9 +191,8 @@ namespace master.ViewModels
             var merged = await Task.Run(() => MergeService.Merge(files));
             _merged = merged.Table;
             _mergedFileCount = merged.FileCount;
-            _deletedRows.Clear();
+            _undoStack.Clear();
             _undoTruncated = false;
-            _deletedColumns.Clear();
             Result = _merged;
 
             foreach (string n in merged.Notes)
@@ -265,16 +280,8 @@ namespace master.ViewModels
             }
 
             string? source = row["来源文件"] as string;
-            _deletedRows.Add((Result.Rows.IndexOf(row), row.ItemArray));
-            if (_deletedRows.Count > MaxDeletedRows)
-            {
-                _deletedRows.RemoveAt(0);
-                if (!_undoTruncated)
-                {
-                    _undoTruncated = true;
-                    Log($"撤销记录已达上限（{MaxDeletedRows} 条），更早的删除记录已丢弃。");
-                }
-            }
+            _undoStack.Add(new UndoRow(Result.Rows.IndexOf(row), row.ItemArray));
+            TrimUndo();
             Result.Rows.Remove(row);
             SelectedRow = null;
 
@@ -285,41 +292,73 @@ namespace master.ViewModels
             UndoDeleteCommand.NotifyCanExecuteChanged();
         }
 
-        private bool CanDeleteRow() => SelectedRow != null && Result != null;
+        private bool CanDeleteRow() => !IsCompareView && SelectedRow != null && Result != null;
 
         [RelayCommand(CanExecute = nameof(CanUndoDelete))]
         private void UndoDelete()
         {
-            if (_deletedRows.Count == 0 || Result == null)
+            if (_undoStack.Count == 0 || Result == null)
                 return;
 
-            int lastIdx = _deletedRows.Count - 1;
-            var item = _deletedRows[lastIdx];
-            _deletedRows.RemoveAt(lastIdx);
-            var (index, values) = item;
-            var row = Result.NewRow();
-            int n = Math.Min(values.Length, Result.Columns.Count);
-            for (int i = 0; i < n; i++)
-                row[i] = values[i] ?? DBNull.Value;
+            UndoEntry entry = _undoStack[^1];
+            _undoStack.RemoveAt(_undoStack.Count - 1);
 
-            int insertAt = Math.Clamp(index, 0, Result.Rows.Count);
-            Result.Rows.InsertAt(row, insertAt);
+            if (entry is UndoRow r)
+                RestoreRow(r);
+            else if (entry is UndoCol c)
+                RestoreColumn(c);
 
-            string? source = values.Length > 0 ? values[^1] as string : null;
-            Summary = $"合并 {_mergedFileCount} 个文件，共 {Result.Rows.Count} 行 × {Result.Columns.Count} 列";
-            StatusText = $"已恢复 1 行（来源 {source ?? "未知"}），当前 {Result.Rows.Count} 行，还可撤销 {_deletedRows.Count} 行。";
-            Log($"恢复 1 行（来源 {source ?? "未知"}），当前 {Result.Rows.Count} 行。");
             UndoDeleteCommand.NotifyCanExecuteChanged();
             ExportExcelCommand.NotifyCanExecuteChanged();
         }
 
-        private bool CanUndoDelete() => _deletedRows.Count > 0 && Result != null;
+        private bool CanUndoDelete() => !IsCompareView && _undoStack.Count > 0 && Result != null;
+
+        private void RestoreRow(UndoRow u)
+        {
+            var row = Result!.NewRow();
+            int n = Math.Min(u.Values.Length, Result.Columns.Count);
+            for (int i = 0; i < n; i++)
+                row[i] = u.Values[i] ?? DBNull.Value;
+            int insertAt = Math.Clamp(u.Index, 0, Result.Rows.Count);
+            Result.Rows.InsertAt(row, insertAt);
+
+            string? source = u.Values.Length > 0 ? u.Values[^1] as string : null;
+            StatusText = $"已恢复 1 行（来源 {source ?? "未知"}），当前 {Result.Rows.Count} 行（还剩 {_undoStack.Count} 条可撤销）。";
+            Log($"恢复 1 行（来源 {source ?? "未知"}），当前 {Result.Rows.Count} 行。");
+        }
+
+        private void RestoreColumn(UndoCol u)
+        {
+            DataColumn col = Result!.Columns.Add(u.Name, u.Type);
+            col.SetOrdinal(Math.Clamp(u.Index, 0, Result.Columns.Count - 1));
+            for (int r = 0; r < u.Values.Count && r < Result.Rows.Count; r++)
+                Result.Rows[r][col] = u.Values[r] ?? DBNull.Value;
+            RefreshColumns();
+            StatusText = $"已恢复列 {u.Name}（还剩 {_undoStack.Count} 条可撤销）。";
+            Log($"恢复列 {u.Name}。");
+        }
+
+        /// <summary>限制撤销栈长度，超出时丢弃最早记录。</summary>
+        private void TrimUndo()
+        {
+            if (_undoStack.Count <= MaxUndo)
+                return;
+            _undoStack.RemoveAt(0);
+            if (!_undoTruncated)
+            {
+                _undoTruncated = true;
+                Log($"撤销记录已达上限（{MaxUndo} 条），更早的删除记录已丢弃。");
+            }
+        }
 
         partial void OnSelectedRowChanged(DataRowView? value) => DeleteRowCommand.NotifyCanExecuteChanged();
 
         partial void OnResultChanged(DataTable? value)
         {
             SelectedRow = null;
+            IsCompareView = false;
+            DisplayTable = value;
             RefreshColumns();
         }
 
@@ -343,74 +382,123 @@ namespace master.ViewModels
                 values.Add(r[col]);
 
             Result.Columns.Remove(SelectedColumn);
-            _deletedColumns.Add((index, col.ColumnName, col.DataType, values));
-            if (_deletedColumns.Count > MaxDeletedColumns)
-                _deletedColumns.RemoveAt(0);
+            _undoStack.Add(new UndoCol(index, col.ColumnName, col.DataType, values));
+            TrimUndo();
 
             RefreshColumns();
-            StatusText = $"已删除列 {col.ColumnName}，剩余 {Result.Columns.Count} 列（可点击「撤销删列」恢复）。";
+            StatusText = $"已删除列 {col.ColumnName}，剩余 {Result.Columns.Count} 列（可点击「撤销删除」恢复）。";
             Log($"删除列 {col.ColumnName}（剩余 {Result.Columns.Count} 列，可撤销）。");
             ExportExcelCommand.NotifyCanExecuteChanged();
-            UndoColumnCommand.NotifyCanExecuteChanged();
+            UndoDeleteCommand.NotifyCanExecuteChanged();
         }
 
-        private bool CanDeleteColumn() => Result != null && SelectedColumn != null && Result.Columns.Contains(SelectedColumn);
-
-        [RelayCommand(CanExecute = nameof(CanUndoColumn))]
-        private void UndoColumn()
-        {
-            if (_deletedColumns.Count == 0 || Result == null)
-                return;
-
-            int lastIdx = _deletedColumns.Count - 1;
-            var item = _deletedColumns[lastIdx];
-            _deletedColumns.RemoveAt(lastIdx);
-
-            DataColumn col = Result.Columns.Add(item.Name, item.Type);
-            col.SetOrdinal(Math.Clamp(item.Index, 0, Result.Columns.Count - 1));
-            for (int r = 0; r < item.Values.Count && r < Result.Rows.Count; r++)
-                Result.Rows[r][col] = item.Values[r] ?? DBNull.Value;
-
-            RefreshColumns();
-            StatusText = $"已恢复列 {item.Name}（还可撤销删列 {_deletedColumns.Count} 列）。";
-            Log($"恢复列 {item.Name}。");
-            ExportExcelCommand.NotifyCanExecuteChanged();
-            UndoColumnCommand.NotifyCanExecuteChanged();
-        }
-
-        private bool CanUndoColumn() => _deletedColumns.Count > 0 && Result != null;
+        private bool CanDeleteColumn() => !IsCompareView && Result != null && SelectedColumn != null && Result.Columns.Contains(SelectedColumn);
 
         partial void OnSelectedColumnChanged(string? value) => DeleteColumnCommand.NotifyCanExecuteChanged();
 
         /// <summary>按当前结果表刷新「可用列」列表，并校正选中列。</summary>
         private void RefreshColumns()
         {
+            bool hadKeys = CompareKeys.Count > 0;
             Columns.Clear();
+            CompareKeys.Clear();
             if (Result != null)
                 foreach (DataColumn c in Result.Columns)
+                {
                     Columns.Add(c.ColumnName);
+                    if (c.ColumnName != "来源文件夹" && c.ColumnName != "来源文件")
+                        CompareKeys.Add(new ColumnCheckItem(c.ColumnName));
+                }
 
             if (SelectedColumn == null || (Result != null && !Result.Columns.Contains(SelectedColumn)))
                 SelectedColumn = Columns.Count > 0 ? Columns[0] : null;
 
+            // 新结果默认勾选第一个候选列；已有勾选状态则保留（避免删列时重置用户选择）
+            if (!hadKeys && CompareKeys.Count > 0)
+                CompareKeys[0].IsSelected = true;
+
             DeleteColumnCommand.NotifyCanExecuteChanged();
-            UndoColumnCommand.NotifyCanExecuteChanged();
+            UndoDeleteCommand.NotifyCanExecuteChanged();
+            BuildCompareByRowOrderCommand.NotifyCanExecuteChanged();
         }
+
+        // ---------- 对比视图 ----------
+
+        /// <summary>勾选项增删时，挂接/解绑属性变化监听，勾选状态变化即刷新「生成对比」按钮。</summary>
+        private void OnCompareKeysChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            if (e.NewItems != null)
+                foreach (ColumnCheckItem item in e.NewItems)
+                    item.PropertyChanged += OnCompareKeyItemChanged;
+            if (e.OldItems != null)
+                foreach (ColumnCheckItem item in e.OldItems)
+                    item.PropertyChanged -= OnCompareKeyItemChanged;
+        }
+
+        private void OnCompareKeyItemChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(ColumnCheckItem.IsSelected))
+                BuildCompareByRowOrderCommand.NotifyCanExecuteChanged();
+        }
+
+        /// <summary>按行序（测点/位置序号）逐行对齐各文件的对比视图：适合同一组测点、按同一套顺序采集的多份文件。</summary>
+        [RelayCommand(CanExecute = nameof(CanBuildCompareByRowOrder))]
+        private void BuildCompareByRowOrder()
+        {
+            if (Result == null)
+                return;
+
+            // 勾选的列（按结果表列顺序排列）
+            var keys = CompareKeys.Where(i => i.IsSelected).Select(i => i.Name).ToList();
+            keys = Result.Columns.Cast<DataColumn>().Select(c => c.ColumnName).Where(keys.Contains).ToList();
+            if (keys.Count == 0)
+            {
+                _dialogs.Warn("请至少勾选一个要对比的列。", "提示");
+                return;
+            }
+
+            // 按行序（测点序号）把各文件逐行并排
+            DataTable? ct = MergeService.BuildCompareByRowOrder(Result, keys, out string? error);
+            if (ct == null)
+            {
+                _dialogs.Warn(error ?? "无法生成按行序对比视图。", "提示");
+                return;
+            }
+
+            DisplayTable = ct;
+            IsCompareView = true;
+            Log($"生成按行序对比视图：列 {keys.Count} 个（{string.Join(" / ", keys)}）× {ct.Rows.Count} 个测点，共 {ct.Columns.Count} 列。");
+            RefreshCanExecute();
+        }
+
+        private bool CanBuildCompareByRowOrder() => !IsBusy && Result != null && CompareKeys.Any(i => i.IsSelected);
+
+        [RelayCommand(CanExecute = nameof(CanReturnToList))]
+        private void ReturnToList()
+        {
+            DisplayTable = Result;
+            IsCompareView = false;
+            RefreshCanExecute();
+        }
+
+        private bool CanReturnToList() => IsCompareView;
+
+        partial void OnIsCompareViewChanged(bool value) => RefreshCanExecute();
 
         // ---------- 导出 ----------
 
         [RelayCommand(CanExecute = nameof(CanExport))]
         private async Task ExportExcel()
         {
-            if (_merged == null)
+            if (DisplayTable == null)
                 return;
-            string? path = _dialogs.SaveFile("导出合并结果", "Excel 工作簿 (*.xlsx)|*.xlsx", "合并结果.xlsx");
+            string? path = _dialogs.SaveFile("导出合并结果", "Excel 工作簿 (*.xlsx)|*.xlsx", IsCompareView ? "对比视图.xlsx" : "合并结果.xlsx");
             if (path == null)
                 return;
             IsBusy = true;
             try
             {
-                await Task.Run(() => MergeService.WriteMergedExcel(_merged, path));
+                await Task.Run(() => MergeService.WriteMergedExcel(DisplayTable, path));
                 StatusText = $"已导出到 {path}";
                 Log("已导出：" + path);
                 _dialogs.Info("导出完成：表头已加粗、首行已冻结、列宽已按内容调整，并已创建可直接排序/筛选的表格。", "完成");
@@ -437,7 +525,9 @@ namespace master.ViewModels
             MergeCommand.NotifyCanExecuteChanged();
             ExportExcelCommand.NotifyCanExecuteChanged();
             DeleteColumnCommand.NotifyCanExecuteChanged();
-            UndoColumnCommand.NotifyCanExecuteChanged();
+            UndoDeleteCommand.NotifyCanExecuteChanged();
+            BuildCompareByRowOrderCommand.NotifyCanExecuteChanged();
+            ReturnToListCommand.NotifyCanExecuteChanged();
         }
 
         private void Log(string line)

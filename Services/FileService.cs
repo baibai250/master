@@ -24,10 +24,12 @@ namespace master.Services
             if (content.Length > 0 && content[0] == '\uFEFF')
                 content = content.Substring(1);
 
+            char delimiter = DetectDelimiter(content);
+
             using var parser = new TextFieldParser(new StringReader(content))
             {
                 TextFieldType = FieldType.Delimited,
-                Delimiters = new[] { "," },
+                Delimiters = new[] { delimiter.ToString() },
                 HasFieldsEnclosedInQuotes = true,
                 TrimWhiteSpace = false
             };
@@ -40,6 +42,60 @@ namespace master.Services
                     rows.Add(fields);
             }
             return rows;
+        }
+
+        /// <summary>采样文件头部，从逗号/分号/Tab 中选出最可靠的分隔符。</summary>
+        private static char DetectDelimiter(string content)
+        {
+            var lines = new List<string>();
+            using var sr = new StringReader(content);
+            string? line;
+            int guard = 0;
+            while ((line = sr.ReadLine()) != null && guard++ < 30)
+            {
+                if (!string.IsNullOrWhiteSpace(line))
+                    lines.Add(line);
+            }
+
+            char best = ',';
+            double bestScore = -1;
+            foreach (char d in new[] { ',', ';', '\t' })
+            {
+                double score = ScoreDelimiter(lines, d);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = d;
+                }
+            }
+            return best;
+        }
+
+        private static double ScoreDelimiter(IReadOnlyList<string> lines, char delimiter)
+        {
+            var counts = lines.Select(l => CountFields(l, delimiter)).Where(c => c > 1).ToList();
+            if (counts.Count == 0)
+                return 0;
+
+            int mode = counts.GroupBy(c => c).OrderByDescending(g => g.Count()).First().Key;
+            double consistency = counts.Count(c => c == mode) / (double)lines.Count;
+            return mode * 10 + consistency * 100;
+        }
+
+        /// <summary>引号感知的字段计数（用于分隔符识别采样）。</summary>
+        private static int CountFields(string line, char delimiter)
+        {
+            int count = 1;
+            bool inQuotes = false;
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (c == '"')
+                    inQuotes = !inQuotes;
+                else if (c == delimiter && !inQuotes)
+                    count++;
+            }
+            return count;
         }
 
         public static List<string?[]> ReadExcel(string path)

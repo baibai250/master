@@ -261,43 +261,31 @@ namespace master.ViewModels
         // ---------- 导入 ----------
 
         [RelayCommand(CanExecute = nameof(CanImport))]
-        private async Task ImportCsv()
+        private async Task Import()
         {
-            string? path = _dialogs.OpenFile("导入 CSV 文件", "CSV 文件 (*.csv)|*.csv|所有文件 (*.*)|*.*");
+            string? path = _dialogs.OpenFile("导入文件",
+                "支持的格式 (*.csv;*.xlsx;*.xlsm)|*.csv;*.xlsx;*.xlsm|CSV 文件 (*.csv)|*.csv|Excel 工作簿 (*.xlsx;*.xlsm)|*.xlsx;*.xlsm|所有文件 (*.*)|*.*");
             if (path == null)
                 return;
-            IsBusy = true;
-            try
-            {
-                var rows = await Task.Run(() => FileService.ReadCsv(path));
-                LoadData(PrepareRows(rows), Path.GetFileName(path));
-            }
-            catch (Exception ex)
-            {
-                _dialogs.Error("导入 CSV 失败：" + ex.Message, "错误");
-            }
-            finally
-            {
-                IsBusy = false;
-            }
-        }
 
-        [RelayCommand(CanExecute = nameof(CanImport))]
-        private async Task ImportExcel()
-        {
-            string? path = _dialogs.OpenFile("导入 Excel 文件（读取第一个工作表）",
-                "Excel 工作簿 (*.xlsx;*.xlsm)|*.xlsx;*.xlsm|所有文件 (*.*)|*.*");
-            if (path == null)
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            if (ext == ".xls")
+            {
+                _dialogs.Warn("老版 .xls 格式请在「文件合并」页导入。", "提示");
                 return;
+            }
+
             IsBusy = true;
             try
             {
-                var rows = await Task.Run(() => FileService.ReadExcel(path));
+                List<string?[]> rows = ext == ".csv"
+                    ? await Task.Run(() => FileService.ReadCsv(path))
+                    : await Task.Run(() => FileService.ReadExcel(path));
                 LoadData(PrepareRows(rows), Path.GetFileName(path));
             }
             catch (Exception ex)
             {
-                _dialogs.Error("导入 Excel 失败：" + ex.Message, "错误");
+                _dialogs.Error("导入文件失败：" + ex.Message, "错误");
             }
             finally
             {
@@ -505,44 +493,27 @@ namespace master.ViewModels
         // ---------- 导出 ----------
 
         [RelayCommand(CanExecute = nameof(HasData))]
-        private async Task ExportCsv()
+        private async Task Export()
         {
-            string? path = _dialogs.SaveFile("导出 CSV 文件", "CSV 文件 (*.csv)|*.csv", "processed.csv");
+            string? path = _dialogs.SaveFile("导出文件",
+                "CSV 文件 (*.csv)|*.csv|Excel 工作簿 (*.xlsx)|*.xlsx", "processed.csv");
             if (path == null)
                 return;
-            IsBusy = true;
-            try
-            {
-                await Task.Run(() => FileService.WriteCsv(Table!, path, IncludeHeader));
-                StatusText = $"已导出到 {path}";
-                _dialogs.Info("导出完成。", "完成");
-            }
-            catch (Exception ex)
-            {
-                _dialogs.Error("导出 CSV 失败：" + ex.Message, "错误");
-            }
-            finally
-            {
-                IsBusy = false;
-            }
-        }
 
-        [RelayCommand(CanExecute = nameof(HasData))]
-        private async Task ExportExcel()
-        {
-            string? path = _dialogs.SaveFile("导出 Excel 文件", "Excel 工作簿 (*.xlsx)|*.xlsx", "processed.xlsx");
-            if (path == null)
-                return;
+            bool isCsv = Path.GetExtension(path).Equals(".csv", StringComparison.OrdinalIgnoreCase);
             IsBusy = true;
             try
             {
-                await Task.Run(() => FileService.WriteExcel(Table!, path, IncludeHeader));
+                if (isCsv)
+                    await Task.Run(() => FileService.WriteCsv(Table!, path, IncludeHeader));
+                else
+                    await Task.Run(() => FileService.WriteExcel(Table!, path, IncludeHeader));
                 StatusText = $"已导出到 {path}";
                 _dialogs.Info("导出完成。", "完成");
             }
             catch (Exception ex)
             {
-                _dialogs.Error("导出 Excel 失败：" + ex.Message, "错误");
+                _dialogs.Error("导出文件失败：" + ex.Message, "错误");
             }
             finally
             {
@@ -616,11 +587,9 @@ namespace master.ViewModels
 
         private void RefreshCanExecute()
         {
-            ImportCsvCommand.NotifyCanExecuteChanged();
-            ImportExcelCommand.NotifyCanExecuteChanged();
+            ImportCommand.NotifyCanExecuteChanged();
             ProcessCommand.NotifyCanExecuteChanged();
-            ExportCsvCommand.NotifyCanExecuteChanged();
-            ExportExcelCommand.NotifyCanExecuteChanged();
+            ExportCommand.NotifyCanExecuteChanged();
             RestoreCommand.NotifyCanExecuteChanged();
             ClearCommand.NotifyCanExecuteChanged();
         }
