@@ -18,12 +18,12 @@
 ### 文件合并
 - 多文件夹递归扫描，按扩展名过滤 .xlsx / .xlsm / .xls / .csv
 - CSV 自动识别编码（UTF-8 / UTF-16 / GBK）与分隔符（逗号/分号/Tab）
-- 兼容老版 .xls（Excel 97-2003，NPOI 类型化读取）
+- 兼容老版 .xls（Excel 97-2003，ExcelDataReader 类型化读取）
 - 按**列名对齐**合并：列顺序不一致也能正确归位，缺列留空、多列忽略
 - 每行自动追加「来源文件夹 / 来源文件」两列，方便追溯
 - 大文件流式合并（实测约 15 万行 ≈ 1 秒）
 - 预览可删行/撤销（上限 500 条），不影响磁盘原文件
-- 导出带格式的 Excel：表头加粗、冻结首行、按内容列宽、内置表格（可直接排序/筛选/求和）
+- 导出带格式的 Excel：表头加粗、冻结首行、按内容列宽
 
 ## 环境要求
 
@@ -40,11 +40,14 @@ dotnet build master.csproj -c Release
 # 运行
 dotnet run --project master.csproj
 
-# 发布（单文件，x64，框架依赖）
-dotnet publish master.csproj -c Release -r win-x64 --self-contained false /p:PublishSingleFile=true
+# 发布（单个 exe，框架依赖，体积小；目标机需安装 .NET 8 Desktop Runtime）
+dotnet publish master.csproj -c Release -r win-x64 --self-contained false
 ```
 
-双击发布出的 `master.exe` 即可启动，窗口顶部两个标签切换功能页。
+发布产物在 `bin\Release\net8.0-windows\win-x64\publish\`，**只有一个 `master.exe`**：
+内置的原生库会在首次启动时自动解压到临时目录；目标电脑需先安装
+[.NET 8 Desktop Runtime](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)。
+窗口顶部两个标签页分别对应「离群值处理」与「文件合并」两个功能。
 
 ## 项目结构
 
@@ -72,8 +75,8 @@ Behaviors/
 |---|---|---|
 | .NET | 8.0 (WPF) | 运行时/界面框架 |
 | CommunityToolkit.Mvvm | 8.4.2 | MVVM（ObservableObject / RelayCommand） |
-| ClosedXML | 0.105.1 | Excel 读写（.xlsx/.xlsm 读取与导出） |
-| NPOI | 2.8.0 | 老版 .xls/.xlsx/.xlsm 类型化读取 |
+| ClosedXML | 0.105.1 | Excel 导出（.xlsx，表头加粗 / 冻结 / 列宽） |
+| ExcelDataReader | 3.7.0 | 老版 .xls/.xlsx/.xlsm 类型化读取（无原生依赖） |
 | Microsoft.Extensions.DependencyInjection | 8.0.1 | 依赖注入 |
 
 ## 文档

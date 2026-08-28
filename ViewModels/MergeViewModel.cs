@@ -501,7 +501,7 @@ namespace master.ViewModels
                 await Task.Run(() => MergeService.WriteMergedExcel(DisplayTable, path));
                 StatusText = $"已导出到 {path}";
                 Log("已导出：" + path);
-                _dialogs.Info("导出完成：表头已加粗、首行已冻结、列宽已按内容调整，并已创建可直接排序/筛选的表格。", "完成");
+                _dialogs.Info("导出完成：表头已加粗、首行已冻结、列宽已按内容调整。", "完成");
             }
             catch (Exception ex)
             {

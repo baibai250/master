@@ -7,8 +7,8 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using ClosedXML.Excel;
+using ExcelDataReader;
 using Microsoft.VisualBasic.FileIO;
-using NPOI.SS.UserModel;
 
 namespace master.Services
 {
@@ -496,75 +496,56 @@ namespace master.Services
             _ => d.ToString()
         };
 
-        // ---------- Excel（.xls / .xlsx） ----------
+        // ---------- Excel（.xls / .xlsx / .xlsm） ----------
 
+        /// <summary>
+        /// 用 ExcelDataReader 读取第一个工作表（自动识别 .xls / .xlsx / .xlsm），
+        /// 单元格保持原生类型（数字 / 日期 / 布尔 / 文本），错误值转 "#ERROR!"。
+        /// </summary>
         private static FileTable ReadExcelTyped(string path)
         {
             var result = new FileTable();
             using var fs = File.OpenRead(path);
-            IWorkbook workbook = WorkbookFactory.Create(fs, null);
-            try
+            using var reader = ExcelReaderFactory.CreateReader(fs, new ExcelReaderConfiguration
             {
-                ISheet? sheet = workbook.GetSheetAt(0);
-                if (sheet == null)
-                    return result;
+                FallbackEncoding = Encoding.GetEncoding(936) // 老 .xls 未声明代码页时按 GBK 兜底
+            });
 
-                for (int r = 0; r <= sheet.LastRowNum; r++)
+            bool first = true;
+            while (reader.Read())
+            {
+                int width = reader.FieldCount;
+                var vals = new object?[width];
+                for (int c = 0; c < width; c++)
+                    vals[c] = CellToObject(reader, c);
+
+                if (first)
                 {
-                    IRow? row = sheet.GetRow(r);
-                    if (row == null)
-                    {
-                        if (r == 0)
-                            continue;
-                        result.Rows.Add(Array.Empty<object?>());
-                        continue;
-                    }
-
-                    int width = row.LastCellNum;
-                    var vals = new object?[width];
-                    for (int c = 0; c < width; c++)
-                        vals[c] = CellToObject(row.GetCell(c));
-
-                    if (r == 0)
-                    {
-                        result.Headers.Clear();
-                        result.Headers.AddRange(vals.Select(v => (v?.ToString() ?? "").Trim()));
-                    }
-                    else
-                        result.Rows.Add(vals);
+                    result.Headers.Clear();
+                    result.Headers.AddRange(vals.Select(v => (v?.ToString() ?? "").Trim()));
+                    first = false;
                 }
-            }
-            finally
-            {
-                if (workbook is IDisposable disposable)
-                    disposable.Dispose();
+                else
+                    result.Rows.Add(vals);
             }
             return result;
         }
 
-        private static object? CellToObject(ICell? cell)
+        /// <summary>ExcelDataReader 单元格转对象：类型已由读取器解析，错误值统一转 "#ERROR!"。</summary>
+        private static object? CellToObject(IExcelDataReader reader, int column)
         {
-            if (cell == null)
-                return null;
-
-            CellType type = cell.CellType;
-            if (type == CellType.Formula)
-                type = cell.CachedFormulaResultType;
-
-            switch (type)
+            try
             {
-                case CellType.Numeric:
-                    if (DateUtil.IsCellDateFormatted(cell))
-                        return cell.DateCellValue;
-                    return cell.NumericCellValue;
-                case CellType.String:
-                    return cell.StringCellValue;
-                case CellType.Boolean:
-                    return cell.BooleanCellValue;
-                case CellType.Error:
+                if (reader.GetCellError(column) != null)
                     return "#ERROR!";
-                default:
+                object? v = reader.GetValue(column);
+                if (v == null)
                     return null;
+                return v is string s ? s : v;
+            }
+            catch
+            {
+                return "#ERROR!";
             }
         }
 
@@ -703,7 +684,7 @@ namespace master.Services
             int colCount = table.Columns.Count;
             int rowCount = table.Rows.Count;
 
-            // 表头：加粗 + 居中 + 浅色底纹
+            // 表头：加粗 + 居中
             for (int c = 0; c < colCount; c++)
             {
                 IXLCell cell = ws.Cell(1, c + 1);
