@@ -180,6 +180,11 @@ namespace master.Services
             if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
                 return Encoding.BigEndianUnicode;
 
+            if (LooksLikeUtf16(bytes, littleEndian: true))
+                return Encoding.Unicode;
+            if (LooksLikeUtf16(bytes, littleEndian: false))
+                return Encoding.BigEndianUnicode;
+
             try
             {
                 var utf8 = new UTF8Encoding(false, true);
@@ -190,6 +195,26 @@ namespace master.Services
             {
                 return Encoding.GetEncoding(936);
             }
+        }
+
+        /// <summary>无 BOM 的 UTF-16 启发式检测：ASCII 字符的偶数/奇数位应出现大量 0x00。</summary>
+        private static bool LooksLikeUtf16(byte[] bytes, bool littleEndian)
+        {
+            int n = Math.Min(bytes.Length, 4096);
+            if (n < 8)
+                return false;
+            int zeros = 0, nonZeros = 0, pairs = 0;
+            for (int i = 0; i + 1 < n; i += 2)
+            {
+                pairs++;
+                byte a = bytes[i];
+                byte b = bytes[i + 1];
+                byte lo = littleEndian ? a : b;
+                byte hi = littleEndian ? b : a;
+                if (hi == 0) zeros++;
+                if (lo != 0) nonZeros++;
+            }
+            return zeros / (double)pairs > 0.3 && nonZeros / (double)pairs > 0.3;
         }
 
         private static string? CellToString(IXLCell cell)

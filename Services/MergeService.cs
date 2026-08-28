@@ -177,8 +177,13 @@ namespace master.Services
             var dt = new DataTable();
             foreach (string h in headers)
                 dt.Columns.Add(h, typeof(object));
-            dt.Columns.Add("来源文件夹", typeof(string));
-            dt.Columns.Add("来源文件", typeof(string));
+
+            // 若被合并文件本身已含「来源文件夹/来源文件」列（如再次合并上次导出的工作簿），
+            // 直接复用已有列，避免 DuplicateNameException；AppendRows 会以新来源信息覆盖原值。
+            if (!HasColumn(dt, "来源文件夹"))
+                dt.Columns.Add("来源文件夹", typeof(string));
+            if (!HasColumn(dt, "来源文件"))
+                dt.Columns.Add("来源文件", typeof(string));
 
             // 流式合并：一次只保留一个文件在内存；BeginLoadData 跳过约束/索引维护，显著加快大表装载
             int fileCount = 0;
@@ -232,19 +237,33 @@ namespace master.Services
             int[] map = BuildColumnMap(table.Headers, headers);
             string dir = info.DirectoryPath;
             string name = info.FileName;
+            int dirIdx = FindColumn(dt, "来源文件夹");
+            int fileIdx = FindColumn(dt, "来源文件");
+            int colCount = dt.Columns.Count;
             foreach (var row in table.Rows)
             {
-                var vals = new object?[headers.Count + 2];
+                var vals = new object?[colCount];
                 for (int i = 0; i < headers.Count; i++)
                 {
                     int src = map[i];
                     vals[i] = src >= 0 && src < row.Length ? row[src] : null;
                 }
-                vals[headers.Count] = dir;
-                vals[headers.Count + 1] = name;
+                vals[dirIdx] = dir;
+                vals[fileIdx] = name;
                 dt.Rows.Add(vals);
             }
         }
+
+        /// <summary>按名称（忽略大小写）查找列索引，找不到返回 -1。</summary>
+        private static int FindColumn(DataTable dt, string name)
+        {
+            for (int i = 0; i < dt.Columns.Count; i++)
+                if (string.Equals(dt.Columns[i].ColumnName, name, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            return -1;
+        }
+
+        private static bool HasColumn(DataTable dt, string name) => FindColumn(dt, name) >= 0;
 
         // ---------- 读取 ----------
 
@@ -691,7 +710,6 @@ namespace master.Services
                 cell.Value = table.Columns[c].ColumnName;
                 cell.Style.Font.Bold = true;
                 cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-                cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#E8EEF7");
             }
 
             // 数据行按原类型写入（数字 / 日期 / 文本 保持类型）
@@ -713,9 +731,6 @@ namespace master.Services
             for (int c = 0; c < colCount; c++)
                 ws.Column(c + 1).Width = ComputeColumnWidth(table, c);
 
-            // 生成表格对象：Excel 中可直接排序 / 筛选 / 求和
-            if (rowCount > 0 && colCount > 0)
-                ws.Range(1, 1, rowCount + 1, colCount).CreateTable();
 
             wb.SaveAs(path);
         }
