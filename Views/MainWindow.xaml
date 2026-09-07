@@ -17,20 +17,7 @@
         Background="#F2F4F8"
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display">
-    <TabControl Style="{StaticResource AppTabControl}" Opacity="0">
-        <TabControl.Triggers>
-            <EventTrigger RoutedEvent="FrameworkElement.Loaded">
-                <BeginStoryboard>
-                    <Storyboard>
-                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.3">
-                            <DoubleAnimation.EasingFunction>
-                                <QuadraticEase EasingMode="EaseOut"/>
-                            </DoubleAnimation.EasingFunction>
-                        </DoubleAnimation>
-                    </Storyboard>
-                </BeginStoryboard>
-            </EventTrigger>
-        </TabControl.Triggers>
+    <TabControl Style="{StaticResource AppTabControl}">
         <TabItem Header="离群值处理" Style="{StaticResource AppTabItem}">
         <Grid>
         <Grid.RowDefinitions>
