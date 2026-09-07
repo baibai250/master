@@ -86,11 +86,13 @@ namespace master.Services
                 folderIndex++;
             }
 
-            // 按“用户添加顺序 → 文件名”排序，保证结果与“第一个文件”稳定
+            // 按“用户添加顺序 → 文件名”排序，保证结果与“第一个文件”稳定；
+            // 不同文件夹重叠扫描到同一文件时去重，避免同一物理文件被重复合并。
             return found
                 .OrderBy(t => t.Index)
                 .ThenBy(t => t.Info.FullPath, StringComparer.OrdinalIgnoreCase)
                 .Select(t => t.Info)
+                .DistinctBy(f => f.FullPath, StringComparer.OrdinalIgnoreCase)
                 .ToList();
         }
 
@@ -593,6 +595,8 @@ namespace master.Services
         /// （各文件的时间戳/数值都不同，但逐行对应同一个测点位置）。
         /// 输出为「测点序号」+ 每个所选列 × 每个文件并排；第 i 行 = 各文件各自的第 i 行，
         /// 某文件行数不足时对应格留空。这样 6 份 1000 行的扫描可完整逐行并排对比。
+        /// 不同文件夹下的同名文件按「来源文件夹 + 来源文件」区分，列头自动加文件夹后缀，
+        /// 避免多份同名文件被当成同一份而直接首尾拼接。
         /// </summary>
         public static DataTable? BuildCompareByRowOrder(DataTable source, IReadOnlyList<string> columns, out string? error)
         {
@@ -611,67 +615,150 @@ namespace master.Services
                 }
             }
 
-            if (!source.Columns.Contains("来源文件") && !source.Columns.Contains("来源文件夹"))
+            bool hasFolderCol = source.Columns.Contains("来源文件夹");
+            bool hasFileCol = source.Columns.Contains("来源文件");
+            if (!hasFolderCol && !hasFileCol)
             {
                 error = "缺少来源列，无法按文件对比。";
                 return null;
             }
-            string groupCol = source.Columns.Contains("来源文件") ? "来源文件" : "来源文件夹";
 
-            // 按来源文件分组（保持出现顺序）
-            var groupNames = new List<string>();
-            var groupRows = new Dictionary<string, List<DataRow>>(StringComparer.Ordinal);
+            // 按来源完整路径分组（文件夹 + 文件名），仅剩单个来源列时退回原逻辑；
+            // 不同文件夹下的同名文件因此不会被拼成同一份。
+            var groups = new List<CompareSourceGroup>();
+            var groupByKey = new Dictionary<string, CompareSourceGroup>(StringComparer.OrdinalIgnoreCase);
             foreach (DataRow r in source.Rows)
             {
-                string gk = (r[groupCol] as string) ?? "";
-                if (string.IsNullOrWhiteSpace(gk))
-                    gk = "(无来源)";
-                if (!groupRows.TryGetValue(gk, out var list))
+                string folder = hasFolderCol ? (r["来源文件夹"] as string) ?? "" : "";
+                string file = hasFileCol ? (r["来源文件"] as string) ?? "" : "";
+
+                string key;
+                if (hasFolderCol && hasFileCol)
+                    key = string.IsNullOrWhiteSpace(folder) ? file : Path.Combine(folder, file);
+                else if (hasFileCol)
+                    key = file;
+                else
+                    key = folder;
+                if (string.IsNullOrWhiteSpace(key))
+                    key = "(无来源)";
+
+                if (!groupByKey.TryGetValue(key, out CompareSourceGroup? group))
                 {
-                    list = new List<DataRow>();
-                    groupRows[gk] = list;
-                    groupNames.Add(gk);
+                    group = new CompareSourceGroup(key, folder, file);
+                    groupByKey[key] = group;
+                    groups.Add(group);
                 }
-                list.Add(r);
+                group.Rows.Add(r);
             }
-            if (groupNames.Count == 0)
+            if (groups.Count == 0)
             {
                 error = "没有可对比的数据。";
                 return null;
+            }
+
+            // 列头默认用文件名；若不同文件夹下存在同名文件，则加“去除公共目录后的文件夹后缀”区分
+            var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+            var usedLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var baseLabel = groups.ToDictionary(
+                g => g.Key,
+                g => hasFileCol && !string.IsNullOrWhiteSpace(g.FileName) ? g.FileName : g.Key,
+                StringComparer.OrdinalIgnoreCase);
+            var baseLabelCounts = baseLabel.Values
+                .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var g in groups)
+            {
+                string label = baseLabel[g.Key];
+                if (baseLabelCounts.TryGetValue(label, out int count) && count > 1
+                    && hasFolderCol && !string.IsNullOrWhiteSpace(g.Folder))
+                {
+                    var peers = groups
+                        .Where(o => string.Equals(baseLabel[o.Key], label, StringComparison.OrdinalIgnoreCase))
+                        .Select(o => o.Folder)
+                        .ToList();
+                    string suffix = FolderSuffixForLabel(g.Folder, peers);
+                    if (suffix.Length > 0)
+                        label = $"{label} ({suffix})";
+                }
+
+                int n = 2;
+                string candidate = label;
+                while (!usedLabels.Add(candidate))
+                    candidate = $"{label} ({n++})";
+                label = candidate;
+                labels[g.Key] = label;
             }
 
             // 输出：首列为「测点序号」，其后每个所选列 × 每个文件并排
             var outTable = new DataTable();
             outTable.Columns.Add("测点序号", typeof(int));
             foreach (string k in columns)
-                foreach (string fn in groupNames)
-                    outTable.Columns.Add($"{k}[{fn}]", typeof(object));
+                foreach (var g in groups)
+                    outTable.Columns.Add($"{k}[{labels[g.Key]}]", typeof(object));
 
             int maxRows = 0;
-            foreach (var list in groupRows.Values)
-                maxRows = Math.Max(maxRows, list.Count);
+            foreach (var g in groups)
+                maxRows = Math.Max(maxRows, g.Rows.Count);
 
             // 第 i 行 = 各文件各自的第 i 行（行序即测点序号），文件行数不足留空
             for (int i = 0; i < maxRows; i++)
             {
                 DataRow outRow = outTable.NewRow();
                 outRow["测点序号"] = i + 1;
-                foreach (string fn in groupNames)
+                foreach (var g in groups)
                 {
-                    var list = groupRows[fn];
-                    if (i >= list.Count)
+                    if (i >= g.Rows.Count)
                         continue;
                     foreach (string k in columns)
                     {
-                        object val = list[i][k];
+                        object val = g.Rows[i][k];
                         if (!(val is DBNull))
-                            outRow[$"{k}[{fn}]"] = val;
+                            outRow[$"{k}[{labels[g.Key]}]"] = val;
                     }
                 }
                 outTable.Rows.Add(outRow);
             }
 
             return outTable;
+        }
+
+        /// <summary>按来源完整路径分组的行集合（用于按行序对比）。</summary>
+        private sealed record CompareSourceGroup(string Key, string Folder, string FileName)
+        {
+            public List<DataRow> Rows { get; } = new();
+        }
+
+        /// <summary>
+        /// 生成用于列头的文件夹后缀：先求同名文件各文件夹的公共目录前缀，
+        /// 再取本文件夹在公共前缀之后的部分，如 C:\a\2026-01 与 C:\a\2026-02 分别得到 2026-01 / 2026-02。
+        /// </summary>
+        private static string FolderSuffixForLabel(string folder, IReadOnlyList<string> peerFolders)
+        {
+            string common = folder;
+            foreach (string peer in peerFolders)
+                common = CommonDirectoryPrefix(common, peer);
+
+            if (common.Length == 0)
+                return folder.TrimStart('\\', '/');
+
+            string prefix = common.EndsWith("\\", StringComparison.Ordinal) ? common : common + "\\";
+            string suffix = folder.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                ? folder.Substring(prefix.Length).TrimStart('\\', '/')
+                : folder.TrimStart('\\', '/');
+            return suffix.Length == 0 ? folder.Trim('\\', '/') : suffix;
+        }
+
+        /// <summary>求两个目录路径的公共目录前缀（按目录分段，忽略大小写）。</summary>
+        private static string CommonDirectoryPrefix(string a, string b)
+        {
+            string[] av = a.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] bv = b.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            int n = Math.Min(av.Length, bv.Length);
+            int i = 0;
+            while (i < n && string.Equals(av[i], bv[i], StringComparison.OrdinalIgnoreCase))
+                i++;
+            return i == 0 ? "" : string.Join("\\", av.Take(i));
         }
 
                 // ---------- 导出（表头加粗 / 冻结首行 / 按内容列宽 / 表格可筛选排序） ----------
