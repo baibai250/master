@@ -1,4 +1,4 @@
-namespace master.Services
+namespace DataTools.Shared.Services
 {
     public interface IDialogService
     {

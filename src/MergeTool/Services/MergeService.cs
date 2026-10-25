@@ -10,7 +10,7 @@ using ClosedXML.Excel;
 using ExcelDataReader;
 using Microsoft.VisualBasic.FileIO;
 
-namespace master.Services
+namespace MergeTool.Services
 {
     /// <summary>一个待合并文件的最小描述。</summary>
     public sealed class MergeFileInfo

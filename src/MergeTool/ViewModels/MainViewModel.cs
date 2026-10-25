@@ -8,9 +8,10 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using master.Services;
+using DataTools.Shared.Services;
+using MergeTool.Services;
 
-namespace master.ViewModels
+namespace MergeTool.ViewModels
 {
     /// <summary>扫描结果列表中的一行。</summary>
     public sealed record ScannedFileItem(string Folder, string FileName, string Type, string FullPath);
@@ -23,7 +24,7 @@ namespace master.ViewModels
         public ColumnCheckItem(string name) => Name = name;
     }
 
-    public partial class MergeViewModel : ObservableObject
+    public partial class MainViewModel : ObservableObject
     {
         private readonly IDialogService _dialogs;
         private DataTable? _merged;
@@ -65,7 +66,7 @@ namespace master.ViewModels
         [ObservableProperty] private bool _isCompareView;
         [ObservableProperty] private DataTable? _displayTable;
 
-        public MergeViewModel(IDialogService dialogs)
+        public MainViewModel(IDialogService dialogs)
         {
             _dialogs = dialogs;
             Folders.CollectionChanged += (_, _) =>

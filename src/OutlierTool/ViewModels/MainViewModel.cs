@@ -9,9 +9,10 @@ using System.Text;
 using System.Text.RegularExpressions;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using master.Services;
+using DataTools.Shared.Services;
+using OutlierTool.Services;
 
-namespace master.ViewModels
+namespace OutlierTool.ViewModels
 {
     public sealed record MethodOption(OutlierMethod Value, string Name);
 
@@ -271,7 +272,7 @@ namespace master.ViewModels
             string ext = Path.GetExtension(path).ToLowerInvariant();
             if (ext == ".xls")
             {
-                _dialogs.Warn("老版 .xls 格式请在「文件合并」页导入。", "提示");
+                _dialogs.Warn("本工具不支持老版 .xls 格式，请先用 Excel 另存为 .xlsx 或 .csv 后再导入。", "提示");
                 return;
             }
 

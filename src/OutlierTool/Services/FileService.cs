@@ -8,7 +8,7 @@ using System.Text;
 using ClosedXML.Excel;
 using Microsoft.VisualBasic.FileIO;
 
-namespace master.Services
+namespace OutlierTool.Services
 {
     public static class FileService
     {

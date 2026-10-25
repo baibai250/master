@@ -2,9 +2,9 @@ using System.Data;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using master.ViewModels;
+using OutlierTool.ViewModels;
 
-namespace master.Views
+namespace OutlierTool.Views
 {
     public partial class MainWindow : Window
     {

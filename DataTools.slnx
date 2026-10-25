@@ -1,0 +1,13 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="src/DataTools.Shared/DataTools.Shared.csproj" />
+  <Project Path="src/OutlierTool/OutlierTool.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+  <Project Path="src/MergeTool/MergeTool.csproj">
+    <Platform Solution="*|x64" Project="x64" />
+  </Project>
+</Solution>

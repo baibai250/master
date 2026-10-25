@@ -2,7 +2,7 @@ using System;
 using System.Windows;
 using Microsoft.Win32;
 
-namespace master.Services
+namespace DataTools.Shared.Services
 {
     public sealed class DialogService : IDialogService
     {

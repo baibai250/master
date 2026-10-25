@@ -1,15 +1,15 @@
+using System;
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
-using master.Services;
-using master.ViewModels;
-using master.Views;
+using DataTools.Shared.Infrastructure;
+using DataTools.Shared.Services;
+using MergeTool.ViewModels;
+using MergeTool.Views;
 
-namespace master
+namespace MergeTool
 {
     public partial class App : Application
     {
-        public static IServiceProvider Services { get; private set; } = null!;
-
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
@@ -17,17 +17,17 @@ namespace master
             var services = new ServiceCollection();
             services.AddSingleton<IDialogService, DialogService>();
             services.AddSingleton<MainViewModel>();
-            services.AddSingleton<MergeViewModel>();
             services.AddSingleton<MainWindow>();
-            Services = services.BuildServiceProvider();
+            ViewModelLocator.Services = services.BuildServiceProvider();
 
-            MainWindow window = Services.GetRequiredService<MainWindow>();
+            MainWindow window = ViewModelLocator.Services.GetRequiredService<MainWindow>();
             window.Show();
         }
 
         protected override void OnExit(ExitEventArgs e)
         {
-            (Services as IDisposable)?.Dispose();
+            (ViewModelLocator.Services as IDisposable)?.Dispose();
+            ViewModelLocator.Services = null;
             base.OnExit(e);
         }
     }

@@ -2,13 +2,13 @@ using System.Data;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using master.ViewModels;
+using MergeTool.ViewModels;
 
-namespace master.Views
+namespace MergeTool.Views
 {
-    public partial class MergePage : UserControl
+    public partial class MainWindow : Window
     {
-        public MergePage()
+        public MainWindow()
         {
             InitializeComponent();
         }
@@ -19,7 +19,7 @@ namespace master.Views
         /// 内容空白或抛 PropertyPath 语法错误。这里改为按 DataRowView 的「序数下标」绑定
         /// （[0]、[4]…，纯数字、无任何特殊字符），彻底避开列名字符问题，并保留原列名作表头。
         ///
-        /// 列序数优先从 DataContext 的 MergeViewModel.DisplayTable 获取（DataContext 始终可用，
+        /// 列序数优先从 DataContext 的 MainViewModel.DisplayTable 获取（DataContext 始终可用，
         /// 不依赖 ItemsSource 在列生成瞬间是否已赋值），避免合并后一开始预览空白的问题。
         /// </summary>
         private void PreviewDataGrid_AutoGeneratingColumn(object sender, DataGridAutoGeneratingColumnEventArgs e)
@@ -27,7 +27,7 @@ namespace master.Views
             int index = -1;
 
             // 1) 优先从 DataContext 的 DisplayTable 取列序数（稳定、随时可得）
-            if (sender is FrameworkElement fe && fe.DataContext is MergeViewModel vm && vm.DisplayTable != null)
+            if (sender is FrameworkElement fe && fe.DataContext is MainViewModel vm && vm.DisplayTable != null)
                 index = vm.DisplayTable.Columns.IndexOf(e.PropertyName);
 
             // 2) 退回从当前 ItemsSource 的 DataView 取列序数

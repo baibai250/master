@@ -1,5 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!--
+    离群值处理工具（独立软件，发布产物：离群值处理工具.exe）
+    功能：导入 CSV / Excel，按「组数 × 每组行数」分组，用组中位数 / MAD 识别并替换离群值。
+  -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
@@ -7,6 +11,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <NuGetAudit>false</NuGetAudit>
+    <RootNamespace>OutlierTool</RootNamespace>
+    <AssemblyName>离群值处理工具</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Platforms>AnyCPU;x64</Platforms>
 
@@ -21,12 +27,15 @@
 
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="0.105.1" />
-    <PackageReference Include="ExcelDataReader" Version="3.7.0" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
   </ItemGroup>
 
-  <!-- 发布后删除调试符号（pdb），保证产物只有单个 master.exe -->
+  <ItemGroup>
+    <ProjectReference Include="..\DataTools.Shared\DataTools.Shared.csproj" />
+  </ItemGroup>
+
+  <!-- 发布后删除调试符号（pdb），保证产物只有单个 exe -->
   <Target Name="CleanPublishSymbols" AfterTargets="Publish">
     <ItemGroup>
       <_PublishPdb Include="$(PublishDir)*.pdb" />
