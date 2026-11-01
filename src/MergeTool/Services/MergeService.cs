@@ -36,6 +36,44 @@ namespace MergeTool.Services
         public IReadOnlyList<string> Skipped { get; init; } = Array.Empty<string>();
     }
 
+    /// <summary>
+    /// 对比视图统计列（最大值 / 最小值 / 极差）的列名后缀与配色。
+    /// 预览（DataGrid）与导出 Excel 共用这里的常量，避免两处配色/列名不一致。
+    /// </summary>
+    public static class CompareStatColumns
+    {
+        public const string MaxSuffix = "[最大值]";
+        public const string MinSuffix = "[最小值]";
+        public const string RangeSuffix = "[极差]";
+
+        public const string MaxFontColor = "#047857";   // 深绿
+        public const string MaxFillColor = "#ECFDF5";   // 浅绿
+        public const string MinFontColor = "#B91C1C";   // 深红
+        public const string MinFillColor = "#FEF2F2";   // 浅红
+        public const string RangeFontColor = "#B45309"; // 深橙
+        public const string RangeFillColor = "#FFFBEB"; // 浅橙
+
+        /// <summary>追加顺序即列顺序：最大值 → 最小值 → 极差。</summary>
+        public static readonly string[] AllSuffixes = { MaxSuffix, MinSuffix, RangeSuffix };
+
+        /// <summary>判断列名是否为统计列，并返回对应的字色与底色（十六进制）。</summary>
+        public static bool TryMatch(string? columnName, out string fontColor, out string fillColor)
+        {
+            if (!string.IsNullOrEmpty(columnName))
+            {
+                if (columnName.EndsWith(MaxSuffix, StringComparison.Ordinal))
+                { fontColor = MaxFontColor; fillColor = MaxFillColor; return true; }
+                if (columnName.EndsWith(MinSuffix, StringComparison.Ordinal))
+                { fontColor = MinFontColor; fillColor = MinFillColor; return true; }
+                if (columnName.EndsWith(RangeSuffix, StringComparison.Ordinal))
+                { fontColor = RangeFontColor; fillColor = RangeFillColor; return true; }
+            }
+            fontColor = "";
+            fillColor = "";
+            return false;
+        }
+    }
+
     /// <summary>文件解析结果：表头 + 类型化数据行。</summary>
     internal sealed class FileTable
     {
@@ -599,6 +637,17 @@ namespace MergeTool.Services
         /// 避免多份同名文件被当成同一份而直接首尾拼接。
         /// </summary>
         public static DataTable? BuildCompareByRowOrder(DataTable source, IReadOnlyList<string> columns, out string? error)
+            => BuildCompareByRowOrder(source, columns, includeStats: true, out error);
+
+        /// <summary>
+        /// 同上；<paramref name="includeStats"/> 为 true 时，在每个对比列的文件值之后
+        /// 追加「最大值 / 最小值 / 极差」三列（每行对该列各文件的取值求值）。
+        /// </summary>
+        public static DataTable? BuildCompareByRowOrder(
+            DataTable source,
+            IReadOnlyList<string> columns,
+            bool includeStats,
+            out string? error)
         {
             error = null;
             if (source == null || columns == null || columns.Count == 0)
@@ -690,12 +739,18 @@ namespace MergeTool.Services
                 labels[g.Key] = label;
             }
 
-            // 输出：首列为「测点序号」，其后每个所选列 × 每个文件并排
+            // 输出：首列为「测点序号」，其后每个所选列 × 每个文件并排；
+            // 若需要统计列，则紧跟在该列的文件值之后追加 最大值 / 最小值 / 极差
             var outTable = new DataTable();
             outTable.Columns.Add("测点序号", typeof(int));
             foreach (string k in columns)
+            {
                 foreach (var g in groups)
                     outTable.Columns.Add($"{k}[{labels[g.Key]}]", typeof(object));
+                if (includeStats)
+                    foreach (string suffix in CompareStatColumns.AllSuffixes)
+                        outTable.Columns.Add(k + suffix, typeof(object));
+            }
 
             int maxRows = 0;
             foreach (var g in groups)
@@ -717,10 +772,116 @@ namespace MergeTool.Services
                             outRow[$"{k}[{labels[g.Key]}]"] = val;
                     }
                 }
+
+                if (includeStats)
+                    foreach (string k in columns)
+                        FillStatCells(outRow, k, groups, i);
+
                 outTable.Rows.Add(outRow);
             }
 
             return outTable;
+        }
+
+        /// <summary>
+        /// 为一行中的某个对比列写入 最大值 / 最小值 / 极差。
+        /// 空值与非数字文本跳过；有效数值少于 2 个时三列保持空白（否则极差 0 会被误读成“完全一致”）。
+        /// 用 decimal 计算，避免 0.3 − 0.1 这类二进制浮点噪声，同时保留原始精度。
+        /// </summary>
+        private static void FillStatCells(DataRow outRow, string column, IReadOnlyList<CompareSourceGroup> groups, int rowIndex)
+        {
+            var values = new List<decimal>(groups.Count);
+            foreach (var g in groups)
+            {
+                if (rowIndex >= g.Rows.Count)
+                    continue;
+                if (TryToNumber(g.Rows[rowIndex][column], out decimal value))
+                    values.Add(value);
+            }
+
+            if (values.Count < 2)
+                return;
+
+            decimal max = values[0];
+            decimal min = values[0];
+            for (int i = 1; i < values.Count; i++)
+            {
+                if (values[i] > max) max = values[i];
+                if (values[i] < min) min = values[i];
+            }
+
+            outRow[column + CompareStatColumns.MaxSuffix] = max;
+            outRow[column + CompareStatColumns.MinSuffix] = min;
+            outRow[column + CompareStatColumns.RangeSuffix] = max - min;
+        }
+
+        private static readonly NumberStyles NumberTextStyles = NumberStyles.Float | NumberStyles.AllowThousands;
+
+        /// <summary>
+        /// 把单元格值当作数字读取：数值型直接转换；文本能解析成数字（如 "12.5"、"1,024"）也参与；
+        /// 空值、日期、纯文本（如 "未测"、"#ERROR!"）返回 false。
+        /// </summary>
+        private static bool TryToNumber(object? value, out decimal number)
+        {
+            number = 0m;
+            switch (value)
+            {
+                case null:
+                case DBNull:
+                    return false;
+                case decimal d:
+                    number = d;
+                    return true;
+                case int i:
+                    number = i;
+                    return true;
+                case long l:
+                    number = l;
+                    return true;
+                case short s:
+                    number = s;
+                    return true;
+                case byte b:
+                    number = b;
+                    return true;
+                case sbyte sb:
+                    number = sb;
+                    return true;
+                case ushort us:
+                    number = us;
+                    return true;
+                case uint ui:
+                    number = ui;
+                    return true;
+                case ulong ul:
+                    number = ul;
+                    return true;
+                case double db:
+                    if (double.IsNaN(db) || double.IsInfinity(db)
+                        || db < (double)decimal.MinValue || db > (double)decimal.MaxValue)
+                        return false;
+                    number = Convert.ToDecimal(db);
+                    return true;
+                case float f:
+                    if (float.IsNaN(f) || float.IsInfinity(f))
+                        return false;
+                    number = Convert.ToDecimal(f);
+                    return true;
+                case string str:
+                    return TryParseNumberText(str, out number);
+                default:
+                    return false;
+            }
+        }
+
+        private static bool TryParseNumberText(string text, out decimal number)
+        {
+            number = 0m;
+            string t = text.Trim();
+            if (t.Length == 0)
+                return false;
+            return decimal.TryParse(t, NumberTextStyles, CultureInfo.InvariantCulture, out number)
+                || decimal.TryParse(t, NumberTextStyles, CultureInfo.CurrentCulture, out number);
         }
 
         /// <summary>按来源完整路径分组的行集合（用于按行序对比）。</summary>
@@ -771,24 +932,47 @@ namespace MergeTool.Services
             int colCount = table.Columns.Count;
             int rowCount = table.Rows.Count;
 
-            // 表头：加粗 + 居中
+            // 统计列（最大值 / 最小值 / 极差）的配色，预览与 Excel 保持一致
+            var statFont = new string?[colCount];
+            var statFill = new string?[colCount];
+            for (int c = 0; c < colCount; c++)
+            {
+                if (CompareStatColumns.TryMatch(table.Columns[c].ColumnName, out string f, out string b))
+                {
+                    statFont[c] = f;
+                    statFill[c] = b;
+                }
+            }
+
+            // 表头：加粗 + 居中（统计列另加底色，便于和文件列区分）
             for (int c = 0; c < colCount; c++)
             {
                 IXLCell cell = ws.Cell(1, c + 1);
                 cell.Value = table.Columns[c].ColumnName;
                 cell.Style.Font.Bold = true;
                 cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+                if (statFill[c] is string headerFill)
+                {
+                    cell.Style.Fill.BackgroundColor = XLColor.FromHtml(headerFill);
+                    cell.Style.Font.FontColor = XLColor.FromHtml(statFont[c]!);
+                }
             }
 
-            // 数据行按原类型写入（数字 / 日期 / 文本 保持类型）
+            // 数据行按原类型写入（数字 / 日期 / 文本 保持类型）；统计列带字色 + 填充
             for (int r = 0; r < rowCount; r++)
             {
                 for (int c = 0; c < colCount; c++)
                 {
+                    IXLCell cell = ws.Cell(r + 2, c + 1);
                     object? v = table.Rows[r][c];
-                    if (v == null || v is DBNull)
-                        continue;
-                    SetCellValue(ws.Cell(r + 2, c + 1), v);
+                    if (v != null && !(v is DBNull))
+                        SetCellValue(cell, v);
+
+                    if (statFill[c] is string dataFill)
+                    {
+                        cell.Style.Fill.BackgroundColor = XLColor.FromHtml(dataFill);
+                        cell.Style.Font.FontColor = XLColor.FromHtml(statFont[c]!);
+                    }
                 }
             }
 

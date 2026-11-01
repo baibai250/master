@@ -14,6 +14,9 @@ namespace MergeTool
         {
             base.OnStartup(e);
 
+            // 最先挂全局兜底：之后任何未处理异常都只提示 + 记日志，不再闪退
+            AppExceptionGuard.Attach(this, "文件合并工具");
+
             var services = new ServiceCollection();
             services.AddSingleton<IDialogService, DialogService>();
             services.AddSingleton<MainViewModel>();

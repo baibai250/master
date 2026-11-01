@@ -211,6 +211,7 @@
                         CornerRadius="6" ClipToBounds="True" Margin="0,8,0,0">
                     <DataGrid ItemsSource="{Binding Table.DefaultView}" AutoGenerateColumns="True"
                               AutoGeneratingColumn="OutlierGrid_AutoGeneratingColumn"
+                              CanUserSortColumns="False"
                               EnableColumnVirtualization="True" EnableRowVirtualization="True"
                               VirtualizingPanel.VirtualizationMode="Recycling"/>
                 </Border>

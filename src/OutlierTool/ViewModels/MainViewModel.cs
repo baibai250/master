@@ -485,6 +485,12 @@ namespace OutlierTool.ViewModels
                     ? $"处理完成！共替换 {replacements.Count} 个离群值，详见下方修改日志。"
                     : "处理完成，未发现需要替换的离群值。", "完成");
             }
+            catch (Exception ex)
+            {
+                StatusText = "处理失败：" + ex.Message;
+                Log("处理失败：" + ex);
+                _dialogs.Error("处理数据时出错：" + ex.Message, "处理失败");
+            }
             finally
             {
                 IsBusy = false;

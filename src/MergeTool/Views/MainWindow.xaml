@@ -241,6 +241,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="对比视图：" FontSize="12" Foreground="#6B7280" VerticalAlignment="Center"/>
                         <TextBlock Grid.Column="1" Text="对比列" FontSize="12" Foreground="#6B7280" VerticalAlignment="Center" Margin="6,0,6,0"/>
@@ -262,14 +263,17 @@
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                         </ScrollViewer>
-                        <Button Grid.Column="3" Style="{StaticResource PrimaryButton}" Padding="10,4" Command="{Binding BuildCompareByRowOrderCommand}"
+                        <CheckBox Grid.Column="3" Content="附带最大值/最小值/极差" IsChecked="{Binding IncludeStats}"
+                                  FontSize="12" VerticalAlignment="Center" Margin="10,0,0,0"
+                                  ToolTip="勾选后，每个对比列的文件值后面追加「最大值 / 最小值 / 极差」三列：极差 = 最大值 − 最小值；空值与文本自动跳过，有效数值不足 2 个时留空"/>
+                        <Button Grid.Column="4" Style="{StaticResource PrimaryButton}" Padding="10,4" Command="{Binding BuildCompareByRowOrderCommand}"
                                 Margin="8,0,0,0" VerticalAlignment="Center" ToolTip="按行序（测点序号）逐行对齐各文件：第 i 行 = 各文件各自的第 i 行并排，适合同一组测点采集多份的文件">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE8A5;" FontFamily="Segoe MDL2 Assets" FontSize="11" Margin="0,0,5,0"/>
                                 <TextBlock Text="按行序对比"/>
                             </StackPanel>
                         </Button>
-                        <Button Grid.Column="4" Command="{Binding ReturnToListCommand}" Margin="8,0,0,0" VerticalAlignment="Center">
+                        <Button Grid.Column="5" Command="{Binding ReturnToListCommand}" Margin="8,0,0,0" VerticalAlignment="Center">
                             <Button.Style>
                                 <Style TargetType="Button" BasedOn="{StaticResource BaseButton}">
                                     <Setter Property="Padding" Value="10,4"/>
@@ -291,6 +295,7 @@
                             CornerRadius="6" ClipToBounds="True" Margin="0,8,0,0">
                         <DataGrid ItemsSource="{Binding DisplayTable.DefaultView}" AutoGenerateColumns="True"
                                   AutoGeneratingColumn="PreviewDataGrid_AutoGeneratingColumn"
+                                  CanUserSortColumns="False"
                                   SelectedItem="{Binding SelectedRow}"
                                   EnableColumnVirtualization="True" EnableRowVirtualization="True"
                                   VirtualizingPanel.VirtualizationMode="Recycling"

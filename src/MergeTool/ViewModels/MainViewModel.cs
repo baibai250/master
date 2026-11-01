@@ -55,6 +55,8 @@ namespace MergeTool.ViewModels
         [ObservableProperty] private bool _includeXlsx = true;
         [ObservableProperty] private bool _includeXls = true;
         [ObservableProperty] private bool _includeCsv = true;
+        /// <summary>对比视图是否附带 最大值 / 最小值 / 极差 三列（默认开启）。</summary>
+        [ObservableProperty] private bool _includeStats = true;
         [ObservableProperty] private string _statusText = "请添加文件夹，然后开始合并。";
         [ObservableProperty] private bool _isBusy;
         [ObservableProperty] private string _logText = "";
@@ -153,6 +155,12 @@ namespace MergeTool.ViewModels
                     : "未找到符合条件的文件，请检查文件夹或勾选的文件类型。";
                 Log(StatusText);
             }
+            catch (Exception ex)
+            {
+                StatusText = "扫描失败：" + ex.Message;
+                Log("扫描失败：" + ex);
+                _dialogs.Error("扫描文件时出错：" + ex.Message, "扫描失败");
+            }
             finally
             {
                 IsBusy = false;
@@ -162,54 +170,64 @@ namespace MergeTool.ViewModels
         [RelayCommand(CanExecute = nameof(CanMerge))]
         private async Task Merge()
         {
-            List<MergeFileInfo> files;
-            if (!_hasScanned || _scanStale)
-            {
-                files = await ScanFilesAsync();
-                _scannedFiles = files;
-                FillScannedFiles(files);
-                _hasScanned = true;
-                _scanStale = false;
-            }
-            else
-            {
-                files = _scannedFiles;
-            }
-
-            if (files.Count == 0)
-            {
-                Summary = "没有可合并的文件";
-                StatusText = "扫描结果为空：可能已在左侧把文件全部移除，请重新扫描。";
-                _dialogs.Warn("没有可合并的文件。请重新扫描，或检查是否把文件都移除了。", "提示");
-                return;
-            }
-
-            IsBusy = true;
             try
             {
-                StatusText = $"正在合并 {files.Count} 个文件…";
-            Log($"========== 开始合并（共 {files.Count} 个文件） ==========");
-            var merged = await Task.Run(() => MergeService.Merge(files));
-            _merged = merged.Table;
-            _mergedFileCount = merged.FileCount;
-            _undoStack.Clear();
-            _undoTruncated = false;
-            Result = _merged;
+                List<MergeFileInfo> files;
+                if (!_hasScanned || _scanStale)
+                {
+                    files = await ScanFilesAsync();
+                    _scannedFiles = files;
+                    FillScannedFiles(files);
+                    _hasScanned = true;
+                    _scanStale = false;
+                }
+                else
+                {
+                    files = _scannedFiles;
+                }
 
-            foreach (string n in merged.Notes)
-                Log(n);
-            foreach (string s in merged.Skipped)
-                Log("跳过：" + s);
+                if (files.Count == 0)
+                {
+                    Summary = "没有可合并的文件";
+                    StatusText = "扫描结果为空：可能已在左侧把文件全部移除，请重新扫描。";
+                    _dialogs.Warn("没有可合并的文件。请重新扫描，或检查是否把文件都移除了。", "提示");
+                    return;
+                }
 
-            Summary = $"合并 {merged.FileCount} 个文件，共 {merged.TotalRows} 行 × {merged.Table.Columns.Count} 列";
-            StatusText = Summary + "。列名以第一个文件为准，末尾已追加「来源文件夹」「来源文件」两列。";
-            Log($"========== 合并完成：{merged.TotalRows} 行 × {merged.Table.Columns.Count} 列 ==========");
-                ExportExcelCommand.NotifyCanExecuteChanged();
-                _dialogs.Info(Summary + "。", "合并完成");
+                IsBusy = true;
+                try
+                {
+                    StatusText = $"正在合并 {files.Count} 个文件…";
+                    Log($"========== 开始合并（共 {files.Count} 个文件） ==========");
+                    var merged = await Task.Run(() => MergeService.Merge(files));
+                    _merged = merged.Table;
+                    _mergedFileCount = merged.FileCount;
+                    _undoStack.Clear();
+                    _undoTruncated = false;
+                    Result = _merged;
+
+                    foreach (string n in merged.Notes)
+                        Log(n);
+                    foreach (string s in merged.Skipped)
+                        Log("跳过：" + s);
+
+                    Summary = $"合并 {merged.FileCount} 个文件，共 {merged.TotalRows} 行 × {merged.Table.Columns.Count} 列";
+                    StatusText = Summary + "。列名以第一个文件为准，末尾已追加「来源文件夹」「来源文件」两列。";
+                    Log($"========== 合并完成：{merged.TotalRows} 行 × {merged.Table.Columns.Count} 列 ==========");
+                    ExportExcelCommand.NotifyCanExecuteChanged();
+                    _dialogs.Info(Summary + "。", "合并完成");
+                }
+                finally
+                {
+                    IsBusy = false;
+                }
             }
-            finally
+            catch (Exception ex)
             {
-                IsBusy = false;
+                // 单个文件损坏已由 MergeService 记入「跳过」，走到这里说明是整体性失败
+                StatusText = "合并失败：" + ex.Message;
+                Log("合并失败：" + ex);
+                _dialogs.Error("合并时出错：" + ex.Message, "合并失败");
             }
         }
 
@@ -444,7 +462,12 @@ namespace MergeTool.ViewModels
 
         /// <summary>按行序（测点/位置序号）逐行对齐各文件的对比视图：适合同一组测点、按同一套顺序采集的多份文件。</summary>
         [RelayCommand(CanExecute = nameof(CanBuildCompareByRowOrder))]
-        private void BuildCompareByRowOrder()
+        private void BuildCompareByRowOrder() => BuildCompareView(interactive: true);
+
+        /// <summary>
+        /// 生成「按行序对比」视图。<paramref name="interactive"/> 为 false 时（切换统计列勾选后的即时重建）不弹提示框。
+        /// </summary>
+        private void BuildCompareView(bool interactive)
         {
             if (Result == null)
                 return;
@@ -454,22 +477,59 @@ namespace MergeTool.ViewModels
             keys = Result.Columns.Cast<DataColumn>().Select(c => c.ColumnName).Where(keys.Contains).ToList();
             if (keys.Count == 0)
             {
-                _dialogs.Warn("请至少勾选一个要对比的列。", "提示");
+                if (interactive)
+                    _dialogs.Warn("请至少勾选一个要对比的列。", "提示");
                 return;
             }
 
             // 按行序（测点序号）把各文件逐行并排
-            DataTable? ct = MergeService.BuildCompareByRowOrder(Result, keys, out string? error);
+            DataTable? ct = MergeService.BuildCompareByRowOrder(Result, keys, IncludeStats, out string? error);
             if (ct == null)
             {
-                _dialogs.Warn(error ?? "无法生成按行序对比视图。", "提示");
+                if (interactive)
+                    _dialogs.Warn(error ?? "无法生成按行序对比视图。", "提示");
+                else
+                    Log("重建对比视图失败：" + (error ?? "未知原因"));
                 return;
             }
 
             DisplayTable = ct;
             IsCompareView = true;
             Log($"生成按行序对比视图：列 {keys.Count} 个（{string.Join(" / ", keys)}）× {ct.Rows.Count} 个测点，共 {ct.Columns.Count} 列。");
+            LogStatColumns(ct);
             RefreshCanExecute();
+        }
+
+        /// <summary>在日志里说明统计列：追加了哪些列、多少行因有效数值不足 2 个留空。</summary>
+        private void LogStatColumns(DataTable table)
+        {
+            if (!IncludeStats)
+                return;
+
+            var statColumns = table.Columns.Cast<DataColumn>()
+                .Where(c => CompareStatColumns.TryMatch(c.ColumnName, out _, out _))
+                .ToList();
+            if (statColumns.Count == 0)
+                return;
+
+            int blank = 0;
+            foreach (DataRow r in table.Rows)
+                if (statColumns.Any(c => r[c] is DBNull))
+                    blank++;
+
+            string names = string.Join(" / ", statColumns.Select(c => c.ColumnName));
+            Log($"已追加统计列：{names}。"
+                + (blank > 0 ? $"其中 {blank} 行因有效数值不足 2 个留空。" : ""));
+        }
+
+        /// <summary>切换「附带最大值/最小值/极差」时，若正在看对比视图则即时重建，无需重新点按钮。</summary>
+        partial void OnIncludeStatsChanged(bool value)
+        {
+            Log(value
+                ? "对比视图将附带 最大值 / 最小值 / 极差 三列。"
+                : "对比视图只做并排，不附带统计列。");
+            if (IsCompareView && Result != null)
+                BuildCompareView(interactive: false);
         }
 
         private bool CanBuildCompareByRowOrder() => !IsBusy && Result != null && CompareKeys.Any(i => i.IsSelected);
