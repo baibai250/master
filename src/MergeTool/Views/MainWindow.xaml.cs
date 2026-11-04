@@ -8,6 +8,7 @@ using System.Windows.Data;
 using System.Windows.Media;
 using MergeTool.Services;
 using MergeTool.ViewModels;
+using DataTools.Shared.Infrastructure;
 
 namespace MergeTool.Views
 {
@@ -16,6 +17,9 @@ namespace MergeTool.Views
         public MainWindow()
         {
             InitializeComponent();
+
+            // 标题栏带版本号：拿到一个 exe 就能看出是哪个版本，报问题时不用猜
+            Title = $"文件合并工具 v{AppInfo.VersionOf(typeof(MainWindow).Assembly)}";
         }
 
         /// <summary>

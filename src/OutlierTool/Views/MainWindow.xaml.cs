@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using OutlierTool.ViewModels;
+using DataTools.Shared.Infrastructure;
 
 namespace OutlierTool.Views
 {
@@ -11,6 +12,9 @@ namespace OutlierTool.Views
         public MainWindow()
         {
             InitializeComponent();
+
+            // 标题栏带版本号：拿到一个 exe 就能看出是哪个版本，报问题时不用猜
+            Title = $"离群值处理工具 v{AppInfo.VersionOf(typeof(MainWindow).Assembly)}";
         }
 
         /// <summary>

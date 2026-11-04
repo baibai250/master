@@ -104,6 +104,19 @@ dotnet publish src\MergeTool\MergeTool.csproj -c Release -r win-x64 --self-conta
 内置的原生库会在首次启动时自动解压到临时目录。也可以在 Visual Studio 里使用两个工程各自的发布配置
 `Properties\PublishProfiles\FolderProfile.pubxml`，一键输出到桌面「妙妙小工具」下的同名子文件夹。
 
+### 版本与发布脚本
+
+两个软件**独立版本**（`主.次.修订`），版本号写在各自 `csproj` 的 `<Version>` 里，界面上显示在**窗口标题栏**
+（如 `文件合并工具 v1.1.0`），exe 属性里也能看到。
+
+```bash
+pwsh ./publish.ps1              # 两个软件都发布
+pwsh ./publish.ps1 -App merge   # 只发文件合并工具
+```
+
+脚本按 csproj 里的版本号发布，产物在 `dist\文件合并工具-1.1.0\`。发版时记得在 [CHANGELOG.md](CHANGELOG.md)
+记一条，并打 tag：`git tag -a mergetool-v1.1.0 -m "文件合并工具 1.1.0"`。
+
 ## 技术栈
 
 | 依赖 | 版本 | 用途 |
