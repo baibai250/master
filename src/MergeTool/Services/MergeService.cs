@@ -958,15 +958,65 @@ namespace MergeTool.Services
                 }
             }
 
-            // 数据行按原类型写入（数字 / 日期 / 文本 保持类型）；统计列带字色 + 填充
+            // 统计列对应的「文件值列」区间（1 基列号）：最大值/最小值/极差 共用同一段区间来写公式
+            var statFirst = new int[colCount];
+            var statLast = new int[colCount];
+            for (int c = 0; c + 2 < colCount; c++)
+            {
+                string name = table.Columns[c].ColumnName;
+                if (!name.EndsWith(CompareStatColumns.MaxSuffix, StringComparison.Ordinal))
+                    continue;
+
+                string key = name[..^CompareStatColumns.MaxSuffix.Length];
+                if (table.Columns[c + 1].ColumnName != key + CompareStatColumns.MinSuffix
+                    || table.Columns[c + 2].ColumnName != key + CompareStatColumns.RangeSuffix)
+                    continue;
+
+                // 从「最大值」往左扫，连续属于同一对比列的、形如 `列名[文件名]` 的列就是文件值列
+                int first = c;
+                while (first > 0 && table.Columns[first - 1].ColumnName.StartsWith(key + "[", StringComparison.Ordinal))
+                    first--;
+                if (first == c)
+                    continue; // 前面没有文件列（理论上不会发生），不写公式
+
+                for (int i = 0; i < 3; i++)
+                {
+                    statFirst[c + i] = first + 1;
+                    statLast[c + i] = c;
+                }
+            }
+
+            var columnLetter = new string[colCount + 1];
+            for (int c = 1; c <= colCount; c++)
+                columnLetter[c] = ws.Column(c).ColumnLetter();
+
+            // 数据行按原类型写入（数字 / 日期 / 文本 保持类型）
+            // 统计列写成公式（最大值 = MAX(文件列)、最小值 = MIN(文件列)、极差 = MAX − MIN），
+            // 这样在 Excel 里改了文件列的值，三列会自动重算，也能一眼看出取值来自哪几列
             for (int r = 0; r < rowCount; r++)
             {
                 for (int c = 0; c < colCount; c++)
                 {
                     IXLCell cell = ws.Cell(r + 2, c + 1);
                     object? v = table.Rows[r][c];
-                    if (v != null && !(v is DBNull))
+
+                    if (statFirst[c] > 0)
+                    {
+                        // 与预览保持一致：有效数值不足 2 个的行留空，不写公式
+                        if (v != null && !(v is DBNull))
+                        {
+                            string range = $"{columnLetter[statFirst[c]]}{r + 2}:{columnLetter[statLast[c]]}{r + 2}";
+                            cell.FormulaA1 = table.Columns[c].ColumnName.EndsWith(CompareStatColumns.MaxSuffix, StringComparison.Ordinal)
+                                ? $"MAX({range})"
+                                : table.Columns[c].ColumnName.EndsWith(CompareStatColumns.MinSuffix, StringComparison.Ordinal)
+                                    ? $"MIN({range})"
+                                    : $"MAX({range})-MIN({range})";
+                        }
+                    }
+                    else if (v != null && !(v is DBNull))
+                    {
                         SetCellValue(cell, v);
+                    }
 
                     if (statFill[c] is string dataFill)
                     {
@@ -982,7 +1032,6 @@ namespace MergeTool.Services
             // 按列名 + 抽样内容设置列宽
             for (int c = 0; c < colCount; c++)
                 ws.Column(c + 1).Width = ComputeColumnWidth(table, c);
-
 
             wb.SaveAs(path);
         }
