@@ -5,7 +5,8 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using ClosedXML.Excel;
+using DataTools.Shared.Services;
+using ExcelDataReader;
 using Microsoft.VisualBasic.FileIO;
 
 namespace OutlierTool.Services
@@ -98,29 +99,89 @@ namespace OutlierTool.Services
             return count;
         }
 
+        /// <summary>
+        /// 读取第一个工作表为文本行。用 ExcelDataReader（与文件合并工具同一套读取器），
+        /// 不再依赖 ClosedXML；顺带也能读老版 .xls。
+        /// 按工作表绝对坐标读取，去掉首尾整行/整列为空的区域，行为与原来的 RangeUsed 版本一致。
+        /// </summary>
         public static List<string?[]> ReadExcel(string path)
         {
+            var raw = new List<object?[]>();
+            using (var fs = File.OpenRead(path))
+            using (var reader = ExcelReaderFactory.CreateReader(fs, new ExcelReaderConfiguration
+            {
+                FallbackEncoding = Encoding.GetEncoding(936) // 老 .xls 未声明代码页时按 GBK 兜底
+            }))
+            {
+                while (reader.Read())
+                {
+                    int width = reader.FieldCount;
+                    var values = new object?[width];
+                    for (int c = 0; c < width; c++)
+                        values[c] = CellValue(reader, c);
+                    raw.Add(values);
+                }
+            }
+
             var rows = new List<string?[]>();
-            using var wb = new XLWorkbook(path);
-            var ws = wb.Worksheets.First();
-            var range = ws.RangeUsed();
-            if (range == null)
+            if (raw.Count == 0)
                 return rows;
 
-            // 按工作表绝对坐标读取（列从 1 开始），避免 RangeUsed 的左上角不是 A1 时
-            // 首列被丢弃、后续列整体左移，导致“第二列消失/错位”。
-            int firstRow = range.RangeAddress.FirstAddress.RowNumber;
-            int lastRow = range.RangeAddress.LastAddress.RowNumber;
-            int lastCol = range.RangeAddress.LastAddress.ColumnNumber;
-            for (int r = firstRow; r <= lastRow; r++)
+            // 去掉首尾整行为空的区域
+            int first = 0;
+            int last = raw.Count - 1;
+            while (first <= last && IsEmptyRow(raw[first])) first++;
+            while (last >= first && IsEmptyRow(raw[last])) last--;
+            if (first > last)
+                return rows;
+
+            // 最右侧有值的列
+            int lastColumn = 0;
+            for (int r = first; r <= last; r++)
+                for (int c = raw[r].Length - 1; c >= lastColumn; c--)
+                    if (raw[r][c] is not null)
+                    {
+                        lastColumn = c + 1;
+                        break;
+                    }
+
+            for (int r = first; r <= last; r++)
             {
-                var line = new string?[lastCol];
-                for (int c = 1; c <= lastCol; c++)
-                    line[c - 1] = CellToString(ws.Cell(r, c));
+                var line = new string?[lastColumn];
+                for (int c = 0; c < lastColumn; c++)
+                    line[c] = c < raw[r].Length ? CellText(raw[r][c]) : null;
                 rows.Add(line);
             }
             return rows;
         }
+
+        private static bool IsEmptyRow(object?[] row) => row.All(v => v is null);
+
+        private static object? CellValue(IExcelDataReader reader, int column)
+        {
+            try
+            {
+                if (reader.GetCellError(column) != null)
+                    return "#ERROR!";
+                object? value = reader.GetValue(column);
+                return value is string s && s.Length == 0 ? null : value;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>把单元格值转成文本：数字用不变文化、日期统一 yyyy-MM-dd HH:mm:ss、布尔 TRUE/FALSE。</summary>
+        private static string? CellText(object? value) => value switch
+        {
+            null => null,
+            double d => d.ToString(CultureInfo.InvariantCulture),
+            float f => f.ToString(CultureInfo.InvariantCulture),
+            DateTime dt => dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+            bool b => b ? "TRUE" : "FALSE",
+            _ => value.ToString()
+        };
 
         public static void WriteCsv(DataTable table, string path, bool includeHeader)
         {
@@ -144,29 +205,37 @@ namespace OutlierTool.Services
 
         public static void WriteExcel(DataTable table, string path, bool includeHeader)
         {
-            using var wb = new XLWorkbook();
-            var ws = wb.Worksheets.Add("Sheet1");
+            using var writer = new XlsxWriter(path, "Sheet1");
 
-            int rowOffset = includeHeader ? 1 : 0;
             if (includeHeader)
             {
-                for (int c = 0; c < table.Columns.Count; c++)
-                    ws.Cell(1, c + 1).Value = table.Columns[c].ColumnName;
+                foreach (DataColumn column in table.Columns)
+                    writer.WriteText(column.ColumnName);
+                writer.NextRow();
             }
 
-            for (int r = 0; r < table.Rows.Count; r++)
+            foreach (DataRow row in table.Rows)
             {
-                for (int c = 0; c < table.Columns.Count; c++)
+                foreach (object? value in row.ItemArray)
                 {
-                    string? s = table.Rows[r][c] as string;
-                    var cell = ws.Cell(r + 1 + rowOffset, c + 1);
-                    if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
-                        cell.Value = v;
-                    else if (!string.IsNullOrEmpty(s))
-                        cell.Value = s;
+                    if (value is null or DBNull)
+                    {
+                        writer.WriteBlank();
+                        continue;
+                    }
+
+                    string? text = value as string;
+                    if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double number))
+                        writer.WriteNumber(number);
+                    else if (!string.IsNullOrEmpty(text))
+                        writer.WriteText(text);
+                    else if (text is null)
+                        writer.WriteText(value.ToString() ?? "");
+                    else
+                        writer.WriteBlank();
                 }
+                writer.NextRow();
             }
-            wb.SaveAs(path);
         }
 
         private static Encoding DetectEncoding(byte[] bytes)
@@ -215,19 +284,6 @@ namespace OutlierTool.Services
                 if (lo != 0) nonZeros++;
             }
             return zeros / (double)pairs > 0.3 && nonZeros / (double)pairs > 0.3;
-        }
-
-        private static string? CellToString(IXLCell cell)
-        {
-            if (cell.IsEmpty())
-                return null;
-            return cell.DataType switch
-            {
-                XLDataType.Number => cell.GetDouble().ToString(CultureInfo.InvariantCulture),
-                XLDataType.DateTime => cell.GetDateTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-                XLDataType.Boolean => cell.GetBoolean() ? "TRUE" : "FALSE",
-                _ => cell.GetString()
-            };
         }
 
         private static string CsvEscape(string? s)

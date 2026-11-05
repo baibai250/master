@@ -6,7 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
-using ClosedXML.Excel;
+using DataTools.Shared.Services;
 using ExcelDataReader;
 using Microsoft.VisualBasic.FileIO;
 
@@ -926,11 +926,7 @@ namespace MergeTool.Services
 
         public static void WriteMergedExcel(DataTable table, string path)
         {
-            using var wb = new XLWorkbook();
-            IXLWorksheet ws = wb.Worksheets.Add("合并结果");
-
             int colCount = table.Columns.Count;
-            int rowCount = table.Rows.Count;
 
             // 统计列（最大值 / 最小值 / 极差）的配色，预览与 Excel 保持一致
             var statFont = new string?[colCount];
@@ -941,20 +937,6 @@ namespace MergeTool.Services
                 {
                     statFont[c] = f;
                     statFill[c] = b;
-                }
-            }
-
-            // 表头：加粗 + 居中（统计列另加底色，便于和文件列区分）
-            for (int c = 0; c < colCount; c++)
-            {
-                IXLCell cell = ws.Cell(1, c + 1);
-                cell.Value = table.Columns[c].ColumnName;
-                cell.Style.Font.Bold = true;
-                cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
-                if (statFill[c] is string headerFill)
-                {
-                    cell.Style.Fill.BackgroundColor = XLColor.FromHtml(headerFill);
-                    cell.Style.Font.FontColor = XLColor.FromHtml(statFont[c]!);
                 }
             }
 
@@ -986,70 +968,87 @@ namespace MergeTool.Services
                 }
             }
 
-            var columnLetter = new string[colCount + 1];
-            for (int c = 1; c <= colCount; c++)
-                columnLetter[c] = ws.Column(c).ColumnLetter();
+            using var writer = new XlsxWriter(path, "合并结果", freezeTopRow: true);
+
+            // 列宽：按列名 + 抽样内容算
+            for (int c = 0; c < colCount; c++)
+                writer.SetColumnWidth(c + 1, ComputeColumnWidth(table, c));
+
+            // 表头：加粗 + 居中（统计列另加底色 + 字色）
+            for (int c = 0; c < colCount; c++)
+            {
+                writer.WriteText(
+                    table.Columns[c].ColumnName,
+                    new XlsxStyle(Bold: true, Center: true, FontColor: statFont[c], FillColor: statFill[c]));
+            }
+            writer.NextRow();
 
             // 数据行按原类型写入（数字 / 日期 / 文本 保持类型）
             // 统计列写成公式（最大值 = MAX(文件列)、最小值 = MIN(文件列)、极差 = MAX − MIN），
             // 这样在 Excel 里改了文件列的值，三列会自动重算，也能一眼看出取值来自哪几列
-            for (int r = 0; r < rowCount; r++)
+            for (int r = 0; r < table.Rows.Count; r++)
             {
+                int excelRow = r + 2;
                 for (int c = 0; c < colCount; c++)
                 {
-                    IXLCell cell = ws.Cell(r + 2, c + 1);
-                    object? v = table.Rows[r][c];
+                    object? value = table.Rows[r][c];
+                    var style = new XlsxStyle(FontColor: statFont[c], FillColor: statFill[c]);
+                    bool hasValue = value is not null and not DBNull;
 
                     if (statFirst[c] > 0)
                     {
                         // 与预览保持一致：有效数值不足 2 个的行留空，不写公式
-                        if (v != null && !(v is DBNull))
-                        {
-                            string range = $"{columnLetter[statFirst[c]]}{r + 2}:{columnLetter[statLast[c]]}{r + 2}";
-                            cell.FormulaA1 = table.Columns[c].ColumnName.EndsWith(CompareStatColumns.MaxSuffix, StringComparison.Ordinal)
-                                ? $"MAX({range})"
-                                : table.Columns[c].ColumnName.EndsWith(CompareStatColumns.MinSuffix, StringComparison.Ordinal)
-                                    ? $"MIN({range})"
-                                    : $"MAX({range})-MIN({range})";
-                        }
+                        if (hasValue)
+                            writer.WriteFormula(BuildStatFormula(table.Columns[c].ColumnName, statFirst[c], statLast[c], excelRow), style);
+                        else
+                            writer.WriteBlank(style);
                     }
-                    else if (v != null && !(v is DBNull))
+                    else if (hasValue)
                     {
-                        SetCellValue(cell, v);
+                        WriteCellValue(writer, value!, style);
                     }
-
-                    if (statFill[c] is string dataFill)
+                    else
                     {
-                        cell.Style.Fill.BackgroundColor = XLColor.FromHtml(dataFill);
-                        cell.Style.Font.FontColor = XLColor.FromHtml(statFont[c]!);
+                        // 空单元格也要占位，否则后面的列会整体左移
+                        writer.WriteBlank(style);
                     }
                 }
+                writer.NextRow();
             }
-
-            // 冻结首行
-            ws.SheetView.FreezeRows(1);
-
-            // 按列名 + 抽样内容设置列宽
-            for (int c = 0; c < colCount; c++)
-                ws.Column(c + 1).Width = ComputeColumnWidth(table, c);
-
-            wb.SaveAs(path);
         }
 
-        private static void SetCellValue(IXLCell cell, object value)
+        /// <summary>
+        /// 统计列公式：最大值 = MAX(文件列区间)，最小值 = MIN(文件列区间)，极差 = MAX − MIN。
+        /// 用区域而不是引用另外两列，插入/删除文件列时 Excel 会自动调整范围。
+        /// </summary>
+        private static string BuildStatFormula(string columnName, int firstColumn, int lastColumn, int excelRow)
+        {
+            string first = XlsxWriter.ColumnName(firstColumn);
+            string last = XlsxWriter.ColumnName(lastColumn);
+            string range = $"{first}{excelRow}:{last}{excelRow}";
+
+            return columnName.EndsWith(CompareStatColumns.MaxSuffix, StringComparison.Ordinal)
+                ? $"MAX({range})"
+                : columnName.EndsWith(CompareStatColumns.MinSuffix, StringComparison.Ordinal)
+                    ? $"MIN({range})"
+                    : $"MAX({range})-MIN({range})";
+        }
+
+        private static void WriteCellValue(XlsxWriter writer, object value, XlsxStyle style)
         {
             switch (value)
             {
-                case double d: cell.Value = d; break;
-                case float f: cell.Value = (double)f; break;
-                case decimal m: cell.Value = (double)m; break;
-                case int i: cell.Value = i; break;
-                case long l: cell.Value = l; break;
-                case short s: cell.Value = (int)s; break;
-                case DateTime dt: cell.Value = dt; break;
-                case bool b: cell.Value = b; break;
-                case string str: cell.Value = str; break;
-                default: cell.Value = value.ToString() ?? ""; break;
+                case double d: writer.WriteNumber(d, style); break;
+                case float f: writer.WriteNumber(f, style); break;
+                case decimal m: writer.WriteNumber((double)m, style); break;
+                case int i: writer.WriteNumber(i, style); break;
+                case long l: writer.WriteNumber(l, style); break;
+                case short s: writer.WriteNumber(s, style); break;
+                case byte b: writer.WriteNumber(b, style); break;
+                case DateTime dt: writer.WriteDateTime(dt, style); break;
+                case bool bo: writer.WriteBool(bo, style); break;
+                case string str: writer.WriteText(str, style); break;
+                default: writer.WriteText(value.ToString() ?? "", style); break;
             }
         }
 

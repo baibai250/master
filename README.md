@@ -19,6 +19,7 @@ src/
   DataTools.Shared/                   共享基础库（类库，非 exe）
     Services/IDialogService.cs          文件 / 文件夹 / 消息对话框服务
     Services/DialogService.cs
+    Services/XlsxWriter.cs              xlsx 写出器（zip + 手写 OOXML，无第三方依赖）
     Infrastructure/ViewModelLocator.cs  View → ViewModel 自动绑定（与具体软件无关）
     Behaviors/TextBoxBehavior.cs        日志框自动滚动到底部
     Themes/AppStyles.xaml               全局界面样式（按钮 / 表单控件 / 日志框 / DataGrid）
@@ -98,8 +99,8 @@ dotnet publish src\MergeTool\MergeTool.csproj -c Release -r win-x64 --self-conta
 
 发布产物分别在各自工程的 `bin\Release\net8.0-windows\win-x64\publish\` 下，**只有一个 exe**：
 
-- `离群值处理工具.exe`（约 10.2 MB）
-- `文件合并工具.exe`（约 10.4 MB）
+- `离群值处理工具.exe`（约 0.8 MB）
+- `文件合并工具.exe`（约 0.8 MB）
 
 内置的原生库会在首次启动时自动解压到临时目录。也可以在 Visual Studio 里使用两个工程各自的发布配置
 `Properties\PublishProfiles\FolderProfile.pubxml`，一键输出到桌面「妙妙小工具」下的同名子文件夹。
@@ -123,9 +124,12 @@ pwsh ./publish.ps1 -App merge   # 只发文件合并工具
 |---|---|---|
 | .NET | 8.0 (WPF) | 运行时/界面框架 |
 | CommunityToolkit.Mvvm | 8.4.2 | MVVM（ObservableObject / RelayCommand） |
-| ClosedXML | 0.105.1 | Excel 读写（两个软件都用） |
-| ExcelDataReader | 3.7.0 | 老版 .xls/.xlsx/.xlsm 类型化读取（文件合并工具） |
+| ExcelDataReader | 3.7.0 | 读取 .xls/.xlsx/.xlsm（两个软件都用，纯托管、无原生依赖） |
+| XlsxWriter（自带） | — | 写 .xlsx：`DataTools.Shared/Services/XlsxWriter.cs`，zip + 手写 OOXML，无第三方依赖 |
 | Microsoft.Extensions.DependencyInjection | 8.0.1 | 依赖注入 |
+
+> 早期版本用 ClosedXML 读写 Excel，但它依赖 DocumentFormat.OpenXml 等约 9.6 MB，把单文件 exe 撑到 10 MB。
+> 现在只用 ExcelDataReader 读、自带的 `XlsxWriter` 写，exe 压到约 0.8 MB。
 
 ## 文档
 

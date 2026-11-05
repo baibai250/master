@@ -37,7 +37,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="ClosedXML" Version="0.105.1" />
+    <!-- 注意：这里刻意不引入 ClosedXML —— 它依赖的 DocumentFormat.OpenXml 等约 9.6 MB，
+         会把单文件 exe 从 1 MB 撑到 10 MB。xlsx 的写出改用 DataTools.Shared 里的 XlsxWriter。 -->
     <PackageReference Include="ExcelDataReader" Version="3.7.0" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
