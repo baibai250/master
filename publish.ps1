@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    按各工程 csproj 里的 <Version> 发布两个软件（单文件、框架依赖）。
+    按 MergeTool.csproj 里的 <Version> 发布文件合并工具（单文件、框架依赖）。
 
 .DESCRIPTION
     版本号只有一个来源：csproj 里的 <Version>。本脚本只负责「读版本 → 发布 → 输出到 dist\<软件名>-<版本>\」，
@@ -9,16 +9,11 @@
 .EXAMPLE
     pwsh ./publish.ps1
 
-    两个软件都发布。
-
-.EXAMPLE
-    pwsh ./publish.ps1 -App merge
-
-    只发布文件合并工具。
+    发布文件合并工具。
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'merge', 'outlier')]
+    [ValidateSet('all', 'merge')]
     [string]$App = 'all',
 
     [string]$Configuration = 'Release'
@@ -29,7 +24,6 @@ $root = $PSScriptRoot
 
 $apps = @(
     [pscustomobject]@{ Key = 'merge'; Name = '文件合并工具'; Project = 'src/MergeTool/MergeTool.csproj' }
-    [pscustomobject]@{ Key = 'outlier'; Name = '离群值处理工具'; Project = 'src/OutlierTool/OutlierTool.csproj' }
 )
 
 function Get-AppVersion {

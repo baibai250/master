@@ -5,7 +5,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using DataTools.Shared.Services;
 using ExcelDataReader;
 using Microsoft.VisualBasic.FileIO;
@@ -404,14 +403,14 @@ namespace MergeTool.Services
 
         private static Encoding DetectEncoding(byte[] bytes, out string name)
         {
+            if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00)
+            { name = "UTF-32 LE"; return Encoding.UTF32; }
             if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
             { name = "UTF-8 (BOM)"; return new UTF8Encoding(true); }
             if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
             { name = "UTF-16 LE"; return Encoding.Unicode; }
             if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
             { name = "UTF-16 BE"; return Encoding.BigEndianUnicode; }
-            if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00)
-            { name = "UTF-32 LE"; return Encoding.UTF32; }
 
             if (LooksLikeUtf16(bytes, littleEndian: true))
             { name = "UTF-16 LE"; return Encoding.Unicode; }
@@ -518,7 +517,7 @@ namespace MergeTool.Services
             if (t.Length == 0)
                 return null;
 
-            if (Regex.IsMatch(t, @"^-?0\d+$"))
+            if (IsLeadingZeroNumber(t))
                 return t;
 
             if (double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ||
@@ -526,6 +525,20 @@ namespace MergeTool.Services
                 return v;
 
             return t;
+        }
+
+        /// <summary>判断是否带前导零的数字编号（如 007、-001），避免转成数值后丢失前导零。</summary>
+        private static bool IsLeadingZeroNumber(string s)
+        {
+            int start = s.Length > 0 && s[0] == '-' ? 1 : 0;
+            if (s.Length - start < 2 || s[start] != '0')
+                return false;
+            for (int i = start + 1; i < s.Length; i++)
+            {
+                if ((uint)(s[i] - '0') > 9)
+                    return false;
+            }
+            return true;
         }
 
         private static string DelimiterName(char d) => d switch
@@ -743,13 +756,27 @@ namespace MergeTool.Services
             // 若需要统计列，则紧跟在该列的文件值之后追加 最大值 / 最小值 / 极差
             var outTable = new DataTable();
             outTable.Columns.Add("测点序号", typeof(int));
-            foreach (string k in columns)
+
+            var srcColIdx = new int[columns.Count];
+            var outColIdx = new int[columns.Count, groups.Count];
+            var statColIdx = new int[columns.Count, 3];
+            for (int c = 0; c < columns.Count; c++)
             {
-                foreach (var g in groups)
-                    outTable.Columns.Add($"{k}[{labels[g.Key]}]", typeof(object));
+                string k = columns[c];
+                srcColIdx[c] = source.Columns[k]!.Ordinal;
+                for (int gi = 0; gi < groups.Count; gi++)
+                {
+                    outColIdx[c, gi] = outTable.Columns.Count;
+                    outTable.Columns.Add($"{k}[{labels[groups[gi].Key]}]", typeof(object));
+                }
                 if (includeStats)
-                    foreach (string suffix in CompareStatColumns.AllSuffixes)
-                        outTable.Columns.Add(k + suffix, typeof(object));
+                {
+                    for (int s = 0; s < CompareStatColumns.AllSuffixes.Length; s++)
+                    {
+                        statColIdx[c, s] = outTable.Columns.Count;
+                        outTable.Columns.Add(k + CompareStatColumns.AllSuffixes[s], typeof(object));
+                    }
+                }
             }
 
             int maxRows = 0;
@@ -757,27 +784,39 @@ namespace MergeTool.Services
                 maxRows = Math.Max(maxRows, g.Rows.Count);
 
             // 第 i 行 = 各文件各自的第 i 行（行序即测点序号），文件行数不足留空
-            for (int i = 0; i < maxRows; i++)
+            outTable.BeginLoadData();
+            try
             {
-                DataRow outRow = outTable.NewRow();
-                outRow["测点序号"] = i + 1;
-                foreach (var g in groups)
+                for (int i = 0; i < maxRows; i++)
                 {
-                    if (i >= g.Rows.Count)
-                        continue;
-                    foreach (string k in columns)
+                    DataRow outRow = outTable.NewRow();
+                    outRow[0] = i + 1;
+                    for (int gi = 0; gi < groups.Count; gi++)
                     {
-                        object val = g.Rows[i][k];
-                        if (!(val is DBNull))
-                            outRow[$"{k}[{labels[g.Key]}]"] = val;
+                        var g = groups[gi];
+                        if (i >= g.Rows.Count)
+                            continue;
+                        DataRow srcRow = g.Rows[i];
+                        for (int c = 0; c < columns.Count; c++)
+                        {
+                            object val = srcRow[srcColIdx[c]];
+                            if (val is not DBNull)
+                                outRow[outColIdx[c, gi]] = val;
+                        }
                     }
+
+                    if (includeStats)
+                    {
+                        for (int c = 0; c < columns.Count; c++)
+                            FillStatCells(outRow, srcColIdx[c], statColIdx[c, 0], statColIdx[c, 1], statColIdx[c, 2], groups, i);
+                    }
+
+                    outTable.Rows.Add(outRow);
                 }
-
-                if (includeStats)
-                    foreach (string k in columns)
-                        FillStatCells(outRow, k, groups, i);
-
-                outTable.Rows.Add(outRow);
+            }
+            finally
+            {
+                outTable.EndLoadData();
             }
 
             return outTable;
@@ -788,14 +827,21 @@ namespace MergeTool.Services
         /// 空值与非数字文本跳过；有效数值少于 2 个时三列保持空白（否则极差 0 会被误读成“完全一致”）。
         /// 用 decimal 计算，避免 0.3 − 0.1 这类二进制浮点噪声，同时保留原始精度。
         /// </summary>
-        private static void FillStatCells(DataRow outRow, string column, IReadOnlyList<CompareSourceGroup> groups, int rowIndex)
+        private static void FillStatCells(
+            DataRow outRow,
+            int srcColumnIndex,
+            int maxColIndex,
+            int minColIndex,
+            int rangeColIndex,
+            IReadOnlyList<CompareSourceGroup> groups,
+            int rowIndex)
         {
             var values = new List<decimal>(groups.Count);
             foreach (var g in groups)
             {
                 if (rowIndex >= g.Rows.Count)
                     continue;
-                if (TryToNumber(g.Rows[rowIndex][column], out decimal value))
+                if (TryToNumber(g.Rows[rowIndex][srcColumnIndex], out decimal value))
                     values.Add(value);
             }
 
@@ -810,9 +856,9 @@ namespace MergeTool.Services
                 if (values[i] < min) min = values[i];
             }
 
-            outRow[column + CompareStatColumns.MaxSuffix] = max;
-            outRow[column + CompareStatColumns.MinSuffix] = min;
-            outRow[column + CompareStatColumns.RangeSuffix] = max - min;
+            outRow[maxColIndex] = max;
+            outRow[minColIndex] = min;
+            outRow[rangeColIndex] = max - min;
         }
 
         private static readonly NumberStyles NumberTextStyles = NumberStyles.Float | NumberStyles.AllowThousands;

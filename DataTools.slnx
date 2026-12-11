@@ -4,10 +4,10 @@
     <Platform Name="x64" />
   </Configurations>
   <Project Path="src/DataTools.Shared/DataTools.Shared.csproj" />
-  <Project Path="src/OutlierTool/OutlierTool.csproj">
+  <Project Path="src/MergeTool/MergeTool.csproj">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
-  <Project Path="src/MergeTool/MergeTool.csproj">
+  <Project Path="tests/MergeTool.Tests/MergeTool.Tests.csproj">
     <Platform Solution="*|x64" Project="x64" />
   </Project>
 </Solution>

@@ -34,10 +34,12 @@ namespace DataTools.Shared.Services
         private readonly ZipArchive _zip;
         private readonly StreamWriter _sheet;
         private readonly Dictionary<int, double> _widths = new();
+        private readonly List<string> _colNameCache = new();
         private readonly StyleTable _styles = new();
         private readonly bool _freezeTopRow;
 
         private int _rowIndex;
+        private string _rowIndexStr = "0";
         private int _colIndex;
         private bool _rowOpen;
         private bool _bodyStarted;
@@ -91,8 +93,11 @@ namespace DataTools.Shared.Services
             if (text.Length > MaxCellTextLength)
                 text = text[..MaxCellTextLength];
 
-            BeginCell(style, out string reference);
-            _sheet.Write(" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
+            BeginCell(style);
+            if (char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1]))
+                _sheet.Write(" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
+            else
+                _sheet.Write(" t=\"inlineStr\"><is><t>");
             _sheet.Write(Escape(text));
             _sheet.Write("</t></is></c>");
         }
@@ -105,7 +110,7 @@ namespace DataTools.Shared.Services
                 return;
             }
 
-            BeginCell(style, out _);
+            BeginCell(style);
             _sheet.Write("><v>");
             _sheet.Write(value.ToString("R", CultureInfo.InvariantCulture));
             _sheet.Write("</v></c>");
@@ -113,7 +118,7 @@ namespace DataTools.Shared.Services
 
         public void WriteDateTime(DateTime value, XlsxStyle style = default)
         {
-            BeginCell(style, out _, useDateFormat: true);
+            BeginCell(style, useDateFormat: true);
             _sheet.Write("><v>");
             _sheet.Write(value.ToOADate().ToString("R", CultureInfo.InvariantCulture));
             _sheet.Write("</v></c>");
@@ -121,7 +126,7 @@ namespace DataTools.Shared.Services
 
         public void WriteBool(bool value, XlsxStyle style = default)
         {
-            BeginCell(style, out _);
+            BeginCell(style);
             _sheet.Write(" t=\"b\"><v>");
             _sheet.Write(value ? "1" : "0");
             _sheet.Write("</v></c>");
@@ -135,7 +140,7 @@ namespace DataTools.Shared.Services
                 return;
             }
 
-            BeginCell(style, out _);
+            BeginCell(style);
             _sheet.Write("><f>");
             _sheet.Write(Escape(formula.TrimStart('=')));
             _sheet.Write("</f></c>");
@@ -144,7 +149,7 @@ namespace DataTools.Shared.Services
         /// <summary>写一个空单元格（只为带上样式/底色，或者占位）。</summary>
         public void WriteBlank(XlsxStyle style = default)
         {
-            BeginCell(style, out _);
+            BeginCell(style);
             _sheet.Write("/>");
         }
 
@@ -180,9 +185,7 @@ namespace DataTools.Shared.Services
                 _zip.Dispose();
                 _completed = true;
 
-                if (File.Exists(_path))
-                    File.Delete(_path);
-                File.Move(_tempPath, _path);
+                File.Move(_tempPath, _path, overwrite: true);
             }
             finally
             {
@@ -212,27 +215,35 @@ namespace DataTools.Shared.Services
 
         // ---------- 内部实现 ----------
 
-        private void BeginCell(XlsxStyle style, out string reference, bool useDateFormat = false)
+        private void BeginCell(XlsxStyle style, bool useDateFormat = false)
         {
             EnsureBody();
             if (!_rowOpen)
             {
                 _rowIndex++;
+                _rowIndexStr = _rowIndex.ToString(CultureInfo.InvariantCulture);
                 _colIndex = 0;
                 _sheet.Write("<row r=\"");
-                _sheet.Write(_rowIndex.ToString(CultureInfo.InvariantCulture));
+                _sheet.Write(_rowIndexStr);
                 _sheet.Write("\">");
                 _rowOpen = true;
             }
 
             _colIndex++;
-            reference = ColumnName(_colIndex) + _rowIndex.ToString(CultureInfo.InvariantCulture);
             int styleIndex = _styles.GetStyleIndex(style, useDateFormat);
             _sheet.Write("<c r=\"");
-            _sheet.Write(reference);
+            _sheet.Write(GetCachedColumnName(_colIndex));
+            _sheet.Write(_rowIndexStr);
             _sheet.Write("\" s=\"");
-            _sheet.Write(styleIndex.ToString(CultureInfo.InvariantCulture));
+            _sheet.Write(styleIndex);
             _sheet.Write('"');
+        }
+
+        private string GetCachedColumnName(int column)
+        {
+            while (_colNameCache.Count < column)
+                _colNameCache.Add(ColumnName(_colNameCache.Count + 1));
+            return _colNameCache[column - 1];
         }
 
         /// <summary>写 &lt;cols&gt; 和 &lt;sheetData&gt;，只会执行一次。</summary>
@@ -410,9 +421,25 @@ namespace DataTools.Shared.Services
         /// <summary>XML 转义 + 去掉 XML 1.0 不允许的控制字符。</summary>
         private static string Escape(string text)
         {
-            var sb = new StringBuilder(text.Length + 16);
-            foreach (char c in text)
+            int firstSpecial = -1;
+            for (int i = 0; i < text.Length; i++)
             {
+                char c = text[i];
+                if (c is '&' or '<' or '>' or '"' or '\'' || (c < 0x20 && c is not ('\t' or '\n' or '\r')))
+                {
+                    firstSpecial = i;
+                    break;
+                }
+            }
+
+            if (firstSpecial < 0)
+                return text;
+
+            var sb = new StringBuilder(text.Length + 16);
+            sb.Append(text, 0, firstSpecial);
+            for (int i = firstSpecial; i < text.Length; i++)
+            {
+                char c = text[i];
                 switch (c)
                 {
                     case '&': sb.Append("&amp;"); break;
@@ -424,9 +451,8 @@ namespace DataTools.Shared.Services
                     case '\n':
                     case '\r': sb.Append(c); break;
                     default:
-                        if (c < 0x20)
-                            break; // 控制字符直接丢弃，否则 Excel 打开会报文件损坏
-                        sb.Append(c);
+                        if (c >= 0x20)
+                            sb.Append(c); // 控制字符直接丢弃，否则 Excel 打开会报文件损坏
                         break;
                 }
             }
@@ -494,7 +520,8 @@ namespace DataTools.Shared.Services
 
             private int GetFont(bool bold, string? color)
             {
-                var key = (bold, color);
+                string? normColor = string.IsNullOrWhiteSpace(color) ? null : ToArgb(color);
+                var key = (bold, normColor);
                 if (_fontLookup.TryGetValue(key, out int index))
                     return index;
 
@@ -506,7 +533,7 @@ namespace DataTools.Shared.Services
 
             private int GetFill(string? color)
             {
-                string key = color ?? "";
+                string key = string.IsNullOrWhiteSpace(color) ? "" : ToArgb(color);
                 if (_fillLookup.TryGetValue(key, out int index))
                     return index;
 
