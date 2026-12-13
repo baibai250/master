@@ -1,6 +1,6 @@
 # 文件合并工具
 
-面向 Windows 的轻量级表格合并桌面工具（WPF / .NET 8）：多文件夹递归扫描 Excel 与 CSV，自动识别编码与分隔符，按列名对齐合并并保留来源追踪，支持多文件按行序并排对比、统计配色与带公式的 Excel 导出。
+面向 Windows 的轻量级表格合并桌面工具（WPF / .NET 10）：多文件夹递归扫描 Excel 与 CSV，自动识别编码与分隔符，按列名对齐合并并保留来源追踪，支持多文件按行序并排对比、统计配色与带公式的 Excel 导出。
 
 单文件发布产物 `文件合并工具.exe` 仅约 **0.8 MB**，无需安装，解压即用。
 
@@ -25,7 +25,7 @@
 
 ## 快速使用
 
-1. 目标机安装 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)（Windows 10 / 11）。
+1. 目标机安装 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)（Windows 10 / 11）。
 2. 双击运行发布产物 `文件合并工具.exe`（窗口标题栏显示当前版本号，如 `文件合并工具 v1.1.0`）。
 3. 依次点击 **添加文件夹 → 扫描文件 → 开始合并**，在右侧预览核对，按需切换「按行序对比」视图。
 4. 点击 **导出 Excel** 保存结果。
@@ -36,7 +36,7 @@
 
 ### 环境要求
 - Windows 10 / 11
-- .NET SDK 8.0+（本机在 SDK 10.0.401 下验证通过）
+- .NET SDK 10.0+
 - Visual Studio 2022+ 或 VS Code + C# Dev Kit
 
 ### 常用命令
@@ -54,11 +54,11 @@ dotnet run --project tests\MergeTool.Tests\MergeTool.Tests.csproj
 # 使用发布脚本打包（推荐，输出到 dist\文件合并工具-<版本>\）
 pwsh ./publish.ps1
 
-# 或手动发布单文件（框架依赖，目标机需安装 .NET 8 Desktop Runtime）
+# 或手动发布单文件（框架依赖，目标机需安装 .NET 10 Desktop Runtime）
 dotnet publish src\MergeTool\MergeTool.csproj -c Release -r win-x64 --self-contained false
 ```
 
-手动发布产物位于 `src\MergeTool\bin\Release\net8.0-windows\win-x64\publish\文件合并工具.exe`（自动清理 `.pdb`，仅保留单个 exe）。也可在 Visual Studio 中通过 `src\MergeTool\Properties\PublishProfiles\FolderProfile.pubxml` 发布到自定义目录。
+手动发布产物位于 `src\MergeTool\bin\Release\net10.0-windows\win-x64\publish\文件合并工具.exe`（自动清理 `.pdb`，仅保留单个 exe）。也可在 Visual Studio 中通过 `src\MergeTool\Properties\PublishProfiles\FolderProfile.pubxml` 发布到自定义目录。
 
 ### 版本管理与发版
 版本号（`主.次.修订`）统一维护在 `src/MergeTool/MergeTool.csproj` 的 `<Version>` 中，同时反映在窗口标题栏与 exe 文件属性里。发版步骤：
@@ -110,7 +110,7 @@ testdata/
 
 | 组件 / 依赖 | 版本 | 用途 |
 |---|---|---|
-| .NET (WPF) | 8.0 (`net8.0-windows`) | 运行时与桌面 UI 框架 |
+| .NET (WPF) | 10.0 (`net10.0-windows`) | 运行时与桌面 UI 框架 |
 | CommunityToolkit.Mvvm | 8.4.2 | MVVM（`ObservableObject` / `RelayCommand`） |
 | Microsoft.Extensions.DependencyInjection | 8.0.1 | 依赖注入容器 |
 | ExcelDataReader | 3.7.0 | 读取 `.xls` / `.xlsx` / `.xlsm`（纯托管、无原生依赖） |
