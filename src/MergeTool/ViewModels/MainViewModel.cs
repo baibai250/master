@@ -79,12 +79,13 @@ namespace MergeTool.ViewModels
             CompareKeys.CollectionChanged += OnCompareKeysChanged;
         }
 
+        private bool CanEditInputs() => !IsBusy;
         private bool CanMerge() => !IsBusy && Folders.Count > 0 && (IncludeXlsx || IncludeXls || IncludeCsv);
         private bool CanExport() => !IsBusy && DisplayTable != null && DisplayTable.Columns.Count > 0 && DisplayTable.Rows.Count > 0;
 
         // ---------- 文件夹管理 ----------
 
-        [RelayCommand]
+        [RelayCommand(CanExecute = nameof(CanEditInputs))]
         private void AddFolders()
         {
             string[] paths = _dialogs.OpenFolders("选择要合并的文件夹（可多选）");
@@ -104,7 +105,7 @@ namespace MergeTool.ViewModels
             Log($"添加文件夹 {added} 个（当前共 {Folders.Count} 个）。");
         }
 
-        [RelayCommand]
+        [RelayCommand(CanExecute = nameof(CanEditInputs))]
         private void RemoveFolder()
         {
             if (SelectedFolder == null)
@@ -114,7 +115,7 @@ namespace MergeTool.ViewModels
             StatusText = $"当前共 {Folders.Count} 个文件夹。";
         }
 
-        [RelayCommand]
+        [RelayCommand(CanExecute = nameof(CanEditInputs))]
         private void Clear()
         {
             Folders.Clear();
@@ -141,9 +142,13 @@ namespace MergeTool.ViewModels
         [RelayCommand(CanExecute = nameof(CanMerge))]
         private async Task Scan()
         {
+            if (IsBusy)
+                return;
+
             IsBusy = true;
             try
             {
+                StatusText = "正在扫描文件…";
                 var files = await ScanFilesAsync();
                 _scannedFiles = files;
                 FillScannedFiles(files);
@@ -170,11 +175,16 @@ namespace MergeTool.ViewModels
         [RelayCommand(CanExecute = nameof(CanMerge))]
         private async Task Merge()
         {
+            if (IsBusy)
+                return;
+
+            IsBusy = true;
             try
             {
                 List<MergeFileInfo> files;
                 if (!_hasScanned || _scanStale)
                 {
+                    StatusText = "正在扫描文件…";
                     files = await ScanFilesAsync();
                     _scannedFiles = files;
                     FillScannedFiles(files);
@@ -194,33 +204,25 @@ namespace MergeTool.ViewModels
                     return;
                 }
 
-                IsBusy = true;
-                try
-                {
-                    StatusText = $"正在合并 {files.Count} 个文件…";
-                    Log($"========== 开始合并（共 {files.Count} 个文件） ==========");
-                    var merged = await Task.Run(() => MergeService.Merge(files));
-                    _merged = merged.Table;
-                    _mergedFileCount = merged.FileCount;
-                    _undoStack.Clear();
-                    _undoTruncated = false;
-                    Result = _merged;
+                StatusText = $"正在合并 {files.Count} 个文件…";
+                Log($"========== 开始合并（共 {files.Count} 个文件） ==========");
+                var merged = await Task.Run(() => MergeService.Merge(files));
+                _merged = merged.Table;
+                _mergedFileCount = merged.FileCount;
+                _undoStack.Clear();
+                _undoTruncated = false;
+                Result = _merged;
 
-                    foreach (string n in merged.Notes)
-                        Log(n);
-                    foreach (string s in merged.Skipped)
-                        Log("跳过：" + s);
+                foreach (string n in merged.Notes)
+                    Log(n);
+                foreach (string s in merged.Skipped)
+                    Log("跳过：" + s);
 
-                    Summary = $"合并 {merged.FileCount} 个文件，共 {merged.TotalRows} 行 × {merged.Table.Columns.Count} 列";
-                    StatusText = Summary + "。列名以第一个文件为准，末尾已追加「来源文件夹」「来源文件」两列。";
-                    Log($"========== 合并完成：{merged.TotalRows} 行 × {merged.Table.Columns.Count} 列 ==========");
-                    ExportExcelCommand.NotifyCanExecuteChanged();
-                    _dialogs.Info(Summary + "。", "合并完成");
-                }
-                finally
-                {
-                    IsBusy = false;
-                }
+                Summary = $"合并 {merged.FileCount} 个文件，共 {merged.TotalRows} 行 × {merged.Table.Columns.Count} 列";
+                StatusText = Summary + "。列名以第一个文件为准，末尾已追加「来源文件夹」「来源文件」两列。";
+                Log($"========== 合并完成：{merged.TotalRows} 行 × {merged.Table.Columns.Count} 列 ==========");
+                ExportExcelCommand.NotifyCanExecuteChanged();
+                _dialogs.Info(Summary + "。", "合并完成");
             }
             catch (Exception ex)
             {
@@ -228,6 +230,10 @@ namespace MergeTool.ViewModels
                 StatusText = "合并失败：" + ex.Message;
                 Log("合并失败：" + ex);
                 _dialogs.Error("合并时出错：" + ex.Message, "合并失败");
+            }
+            finally
+            {
+                IsBusy = false;
             }
         }
 
@@ -268,7 +274,7 @@ namespace MergeTool.ViewModels
             RemoveScannedFileCommand.NotifyCanExecuteChanged();
         }
 
-        private bool CanRemoveScannedFile() => SelectedScannedFile != null;
+        private bool CanRemoveScannedFile() => !IsBusy && SelectedScannedFile != null;
 
         partial void OnSelectedScannedFileChanged(ScannedFileItem? value) => RemoveScannedFileCommand.NotifyCanExecuteChanged();
 
@@ -551,7 +557,7 @@ namespace MergeTool.ViewModels
         [RelayCommand(CanExecute = nameof(CanExport))]
         private async Task ExportExcel()
         {
-            if (DisplayTable == null)
+            if (IsBusy || DisplayTable == null)
                 return;
             string? path = _dialogs.SaveFile("导出合并结果", "Excel 工作簿 (*.xlsx)|*.xlsx", IsCompareView ? "对比视图.xlsx" : "合并结果.xlsx");
             if (path == null)
@@ -582,6 +588,10 @@ namespace MergeTool.ViewModels
 
         private void RefreshCanExecute()
         {
+            AddFoldersCommand.NotifyCanExecuteChanged();
+            RemoveFolderCommand.NotifyCanExecuteChanged();
+            ClearCommand.NotifyCanExecuteChanged();
+            RemoveScannedFileCommand.NotifyCanExecuteChanged();
             ScanCommand.NotifyCanExecuteChanged();
             MergeCommand.NotifyCanExecuteChanged();
             ExportExcelCommand.NotifyCanExecuteChanged();
